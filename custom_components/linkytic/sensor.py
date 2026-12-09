@@ -18,6 +18,7 @@ from homeassistant.const import (
     UnitOfElectricPotential,
     UnitOfEnergy,
     UnitOfPower,
+    UnitOfReactiveEnergy,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -40,8 +41,6 @@ from .serial_reader import LinkyMeter
 from .status_register import StatusRegister
 
 _LOGGER = logging.getLogger(__name__)
-
-REACTIVE_ENERGY = "VArh"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -114,8 +113,10 @@ class ActiveEnergySensorConfig(LinkyTicSensorConfig):
 class ReactiveEnergySensorConfig(LinkyTicSensorConfig):
     """Configuration for reactive energy sensors."""
 
-    device_class: SensorDeviceClass | None = SensorDeviceClass.REACTIVE_POWER
-    native_unit_of_measurement: str | None = REACTIVE_ENERGY
+    device_class: SensorDeviceClass | None = SensorDeviceClass.REACTIVE_ENERGY
+    native_unit_of_measurement: str | None = (
+        UnitOfReactiveEnergy.VOLT_AMPERE_REACTIVE_HOUR
+    )
 
 
 @dataclass(frozen=True, kw_only=True)

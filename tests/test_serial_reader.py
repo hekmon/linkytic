@@ -220,6 +220,7 @@ def test_historic_dataset_invalid_checksum(data):
         (b"ADCOx012345678910 0"),
         (b"BASE 123456789 0a"),
         (b"BASE 123456789 \x00"),
+        (b"HPHC 123430000x ")
     ],
 )
 def test_historic_dataset_malformed(data):

@@ -60,7 +60,11 @@ async def async_setup_entry(
 
     _LOGGER.info(f"Device connected with serial number: {s_n}")
 
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, meter.disconnect)
+    # Removed at unload: otherwise every reload would leave one more listener on the
+    # bus, holding the previous meter and its last values.
+    entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, meter.disconnect)
+    )
 
     entry.runtime_data = meter
 

@@ -138,7 +138,7 @@ async def test_setup_fails_closes_transport_and_keeps_registry_when_meter_is_not
     assert {e.id: snapshot(e) for e in registry.entities.values()} == before
 
 
-# G8
+# Unload
 
 
 @contextlib.contextmanager

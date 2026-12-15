@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult, FlowResultType
+from homeassistant.exceptions import ConfigEntryNotReady
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.linkytic.const import (
@@ -190,7 +192,94 @@ async def test_user_step_errors_when_nothing_answers_on_the_port(
     assert hass.config_entries.async_entries(DOMAIN) == []
 
 
-# G3
+@pytest.mark.parametrize(
+    ("raised", "error"),
+    (
+        (TimeoutError(), "cannot_read"),
+        (FileNotFoundError(2, "No such file", "/dev/serial/by-id"), "cannot_connect"),
+        (
+            PermissionError(13, "Permission denied", "/dev/serial/by-id"),
+            "cannot_connect",
+        ),
+        (RuntimeError("boom"), "unknown"),
+    ),
+    ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else v,
+)
+async def test_user_step_shows_form_with_error_when_by_id_lookup_raises(
+    hass: HomeAssistant,
+    world: FakeSerialWorld,
+    caplog: pytest.LogCaptureFixture,
+    raised: Exception,
+    error: str,
+):
+    """The by-id lookup is part of probing: when it raises, the form comes back with
+    the error it maps to (with the traceback logged for `unknown`), and no entry
+    exists, though the meter itself is readable."""
+    world.add_meter("/dev/ttyUSB0", "123456789012")
+    with patch("homeassistant.components.usb.get_serial_by_id", side_effect=raised):
+        result = await submit_user_step(hass, user_input("/dev/ttyUSB0"))
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": error}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+    if error == "unknown":
+        assert any(
+            record.exc_info and record.exc_info[1] is raised
+            for record in caplog.records
+        ), "the exception's traceback must be logged"
+
+
+@pytest.mark.parametrize(
+    ("device", "raised_type"),
+    (
+        ("/dev/ttyUSB\x000", ValueError),
+        ("esphome-hass://tic-reader/uart0", ConfigEntryNotReady),
+    ),
+    ids=("nul-in-path", "esphome-hass-url"),
+)
+async def test_user_step_shows_unknown_error_for_paths_the_serial_library_rejects(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    device: str,
+    raised_type: type[Exception],
+):
+    """With the real serial library, a path holding a NUL character, or an ESPHome
+    serial proxy URL while ESPHome is not loaded, makes probing raise something other
+    than an OSError: the form comes back with `unknown`, the traceback is logged and
+    no entry exists. Only the by-id lookup is replaced, so that no alias is found
+    whatever the machine's /dev/serial/by-id holds."""
+    with patch("homeassistant.components.usb.get_serial_by_id", side_effect=str):
+        result = await submit_user_step(hass, user_input(device))
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown"}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+    assert any(
+        record.exc_info
+        and isinstance(record.exc_info[1], raised_type)
+        and record.levelno >= logging.ERROR
+        for record in caplog.records
+    ), f"the {raised_type.__name__} traceback must be logged"
+
+
+async def test_user_step_lets_a_cancellation_propagate(hass: HomeAssistant):
+    """A cancellation while probing is not shown as a form error: it propagates, and
+    no entry exists."""
+    with (
+        patch.object(
+            LinkyMeter,
+            "probe_serial_number",
+            AsyncMock(side_effect=asyncio.CancelledError),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await submit_user_step(hass, user_input())
+
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+# A meter that is already configured
 
 
 @pytest.mark.parametrize("serial_number", SERIAL_NUMBERS)

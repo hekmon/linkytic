@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+from collections.abc import Iterator
 from datetime import timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -35,26 +38,42 @@ from .release_installs import (
     build_registry,
     frame_tags,
     groups_of,
+    is_c2_status_entity,
+    snapshot,
     snapshot_all,
     v3_unique_id,
 )
 
-# Forward sequences of releases. Shapes: B v2.0.8; C1 v3.0.0-beta2 (beta1, beta2);
-# C2 v3.0.0-beta3; D4 v3.0.0-beta4; D6 v3.0.0-beta6 (beta5, beta6).
+# Forward sequences of releases, all 31 of them. Shapes: B v2.0.8; C1 v3.0.0-beta2
+# (beta1, beta2); C2 v3.0.0-beta3; D4 v3.0.0-beta4; D6 v3.0.0-beta6 (beta5, beta6).
 SINGLE = ("B", "C1", "C2", "D4", "D6")
 MULTI = (
     ("B", "C1"),
     ("B", "C2"),
     ("B", "D4"),
     ("B", "D6"),
+    ("C1", "C2"),
     ("C1", "D4"),
     ("C1", "D6"),
     ("C2", "D4"),
     ("C2", "D6"),
+    ("D4", "D6"),
+    ("B", "C1", "C2"),
     ("B", "C1", "D4"),
     ("B", "C1", "D6"),
     ("B", "C2", "D4"),
     ("B", "C2", "D6"),
+    ("B", "D4", "D6"),
+    ("C1", "C2", "D4"),
+    ("C1", "C2", "D6"),
+    ("C1", "D4", "D6"),
+    ("C2", "D4", "D6"),
+    ("B", "C1", "C2", "D4"),
+    ("B", "C1", "C2", "D6"),
+    ("B", "C1", "D4", "D6"),
+    ("B", "C2", "D4", "D6"),
+    ("C1", "C2", "D4", "D6"),
+    ("B", "C1", "C2", "D4", "D6"),
 )
 SEQUENCES = tuple((s,) for s in SINGLE) + MULTI
 
@@ -79,7 +98,8 @@ ALL_INSTALLS = [i for sequence in SEQUENCES for i in installs_of(sequence)]
 HISTORY_INSTALLS = [i for i in ALL_INSTALLS if i.last_group in ("B", "D")]
 
 # Installs that also have a saved `real_time` option, or a serial number whose
-# characters change when slugified.
+# characters change when slugified: capitals and punctuation, or no letter or digit
+# at all (which slugifies to "unknown" on its own).
 VARIANTS = [
     Install(("B",), TICMODE_HISTORIC, saved_realtime=True),
     Install(("B",), TICMODE_HISTORIC, True, saved_realtime=False),
@@ -92,6 +112,11 @@ VARIANTS = [
     Install(("C1",), TICMODE_STANDARD, letters_in_serial=True),
     Install(("D6",), TICMODE_STANDARD, True, True, "67", letters_in_serial=True),
     Install(("D4",), TICMODE_HISTORIC, True, letters_in_serial=True),
+    Install(("B",), TICMODE_HISTORIC, serial="------------"),
+    Install(("C2",), TICMODE_STANDARD, serial="------------"),
+    Install(("D6",), TICMODE_STANDARD, True, True, "61", serial="------------"),
+    Install(("C1", "D4"), TICMODE_STANDARD, True, True, "67", serial="Ab.167 cD-4."),
+    Install(("D4", "D6"), TICMODE_STANDARD, False, False, "68", serial="x.x 68_Y-Z.."),
 ]
 HISTORY_VARIANTS = [i for i in VARIANTS if i.last_group in ("B", "D")]
 
@@ -171,9 +196,10 @@ def assert_history_kept(
     install: Install,
     before: dict[OldEntity, er.RegistryEntry],
 ) -> None:
-    """G10: for each measurement, the entity of the latest release keeps its registry
-    entry (entity id and customizations), nothing else holds the measurement's v3
-    unique id, and the other entities of that measurement are left as they were."""
+    """For each measurement, the entity of the latest release (of the tag the meter
+    sends, when that release created two) keeps its registry entry (entity id and
+    customizations), nothing else holds the measurement's v3 unique id, and the other
+    entities of that measurement are left as they were."""
     registry = er.async_get(hass)
     after = {
         e.id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
@@ -249,7 +275,67 @@ def assert_history_kept(
     assert problems == []
 
 
-# G9
+@contextlib.contextmanager
+def recorded_claims() -> Iterator[set[tuple[str, str]]]:
+    """Record the domain and unique id of every entity the integration's platforms add.
+
+    A platform registers each entity it adds, enabled or not, through
+    `EntityRegistry.async_get_or_create`: a registry entry whose unique id is among
+    these is taken over by a v3 entity.
+    """
+    claimed: set[tuple[str, str]] = set()
+    original = er.EntityRegistry.async_get_or_create
+
+    def wrapper(
+        self: er.EntityRegistry,
+        domain: str,
+        platform: str,
+        unique_id: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> er.RegistryEntry:
+        if platform == DOMAIN:
+            claimed.add((domain, unique_id))
+        return original(self, domain, platform, unique_id, *args, **kwargs)
+
+    with patch.object(er.EntityRegistry, "async_get_or_create", wrapper):
+        yield claimed
+
+
+def assert_unclaimed_entries_unchanged(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    install: Install,
+    before: dict[OldEntity, er.RegistryEntry],
+    claimed: set[tuple[str, str]],
+) -> None:
+    """Every registry entry of the install that no v3 entity takes over is exactly as
+    it was. That covers the entities a measurement's history does not go to, the
+    `stge_(n,)` entities of v3.0.0-beta3, and any entry whose unique id no v3 entity
+    uses."""
+    registry = er.async_get(hass)
+    after = {
+        e.id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    not_taken_over = {
+        loser for group in groups_of(install) for loser in group.losers
+    } | {entity for entity in before if is_c2_status_entity(entity)}
+    problems: list[str] = []
+    for entity, old in before.items():
+        new = after.get(old.id)
+        if new is None:
+            problems.append(f"{entity.suffix}: no longer in the registry")
+        elif (
+            entity in not_taken_over or (new.domain, new.unique_id) not in claimed
+        ) and snapshot(new) != snapshot(old):
+            problems.append(
+                f"{entity.suffix}: changed ({old.unique_id} -> {new.unique_id}) "
+                "though no v3 entity takes it over"
+            )
+    assert problems == []
+
+
+# Migration of an install whose meter is readable
 
 
 @pytest.mark.parametrize("install", ALL_INSTALLS + VARIANTS, ids=ids)
@@ -258,12 +344,15 @@ async def test_release_install_with_readable_meter_is_migrated(
 ):
     """An install left by releases of groups B, C or D, whose meter is readable, ends
     loaded at version 2.1 with the four data keys, its options, and the meter's
-    serial number as unique id."""
-    entry, _, expected_device = await make_install(hass, world, install)
+    serial number as unique id. Its registry entries that no v3 entity takes over are
+    left as they were."""
+    entry, before, expected_device = await make_install(hass, world, install)
 
-    await setup_entry(hass, entry)
+    with recorded_claims() as claimed:
+        await setup_entry(hass, entry)
 
     assert_migrated(entry, install, expected_device)
+    assert_unclaimed_entries_unchanged(hass, entry, install, before, claimed)
 
 
 # Release D stores its own by-id lookup, so `by_id_then` only varies for a last group D.
@@ -316,7 +405,104 @@ async def test_migration_leaves_no_transport_open(
     assert len(world.open_transports) == 1
 
 
-# G3 (entry from migration)
+# A by-id lookup that raises is treated as one that returns no alias. The fake
+# world has no by-id alias here, and the meter, when readable, answers on the
+# stored path.
+
+BY_ID_LOOKUP_ERRORS = (
+    FileNotFoundError(2, "No such file or directory", "/dev/serial/by-id"),
+    PermissionError(13, "Permission denied", "/dev/serial/by-id"),
+    RuntimeError("cannot schedule new futures after shutdown"),
+)
+B_C_LAST = tuple(s for s in SEQUENCES if s[-1][0] in ("B", "C"))
+
+
+@pytest.mark.parametrize("raised", BY_ID_LOOKUP_ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("sequence", B_C_LAST, ids=">".join)
+async def test_by_id_lookup_that_raises_keeps_stored_path_for_readable_meter(
+    hass: HomeAssistant,
+    world: FakeSerialWorld,
+    sequence: tuple[str, ...],
+    raised: Exception,
+):
+    """For an install whose last group is B or C and whose meter is readable on the
+    stored path, a by-id lookup that raises during migration leaves the stored path,
+    and the install is migrated."""
+    install = Install(sequence)
+    entry, _, expected_device = await make_install(
+        hass, world, install, by_id_now=False
+    )
+    assert expected_device == TYPED_PATH
+
+    with patch("homeassistant.components.usb.get_serial_by_id", side_effect=raised):
+        await setup_entry(hass, entry)
+
+    assert_migrated(entry, install, TYPED_PATH)
+
+
+@pytest.mark.parametrize("raised", BY_ID_LOOKUP_ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("sequence", B_C_LAST, ids=">".join)
+async def test_by_id_lookup_that_raises_leaves_unreadable_install_in_setup_retry(
+    hass: HomeAssistant,
+    world: FakeSerialWorld,
+    sequence: tuple[str, ...],
+    raised: Exception,
+):
+    """For an install whose last group is B or C and whose meter cannot be opened on
+    the stored path, a by-id lookup that raises during migration leaves the entry in
+    setup retry with its data, versions, unique id, options and registry unchanged."""
+    install = Install(sequence)
+    entry, _, _ = await make_install(
+        hass, world, install, by_id_now=False, readable=False
+    )
+    before = (
+        dict(entry.data),
+        entry.version,
+        entry.minor_version,
+        entry.unique_id,
+        dict(entry.options),
+    )
+    registry_before = snapshot_all(hass, entry)
+
+    with patch("homeassistant.components.usb.get_serial_by_id", side_effect=raised):
+        await setup_entry(hass, entry)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert (
+        dict(entry.data),
+        entry.version,
+        entry.minor_version,
+        entry.unique_id,
+        dict(entry.options),
+    ) == before
+    assert snapshot_all(hass, entry) == registry_before
+
+
+@pytest.mark.parametrize("serial", ("202161123456", "linkytic0001"))
+async def test_migration_run_again_after_some_entries_were_renamed_completes(
+    hass: HomeAssistant, world: FakeSerialWorld, serial: str
+):
+    """When registry entries already carry their new unique id (as an attempt that
+    stopped midway leaves them), the migration renames the others and the install
+    keeps its history, also when the new unique ids start with "linkytic" because
+    the serial number does."""
+    install = Install(("D6",), TICMODE_HISTORIC, True, serial=serial)
+    entry, before, expected_device = await make_install(hass, world, install)
+    registry = er.async_get(hass)
+    for group in groups_of(install)[::2]:
+        (winner,) = group.winners
+        registry.async_update_entity(
+            before[winner].entity_id,
+            new_unique_id=v3_unique_id(install.serial_number, group.measurement),
+        )
+
+    await setup_entry(hass, entry)
+
+    assert_migrated(entry, install, expected_device)
+    assert_history_kept(hass, entry, install, before)
+
+
+# Adding a meter whose entry came from migration
 
 
 @pytest.mark.parametrize("letters", (False, True), ids=("digits", "letters"))

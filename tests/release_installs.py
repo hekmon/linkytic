@@ -28,7 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from homeassistant.helpers import area_registry as ar, entity_registry as er
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_registry import RegistryEntry
 from homeassistant.util import slugify
 
@@ -83,10 +84,19 @@ class Install:
     type_code: str = "61"
     letters_in_serial: bool = False
     saved_realtime: bool | None = None
+    # A serial number given as is, instead of one built from the type code.
+    serial: str | None = None
 
     def __post_init__(self) -> None:
         if self.producer and not OFFERS_PRODUCER[self.sequence[0]]:
             raise ValueError("the first release of this install has no producer mode")
+        if self.serial is not None and (
+            len(self.serial) != 12
+            or (self.serial[4:6] in PILOT_TYPE_CODES) != self.pilot
+        ):
+            # The reader only accepts 12 characters, and characters 5-6 are the
+            # meter type, which decides the tags the meter sends.
+            raise ValueError(f"{self.serial!r} does not fit a {self.type_code} meter")
 
     @property
     def id(self) -> str:
@@ -98,6 +108,7 @@ class Install:
                 f"-{self.type_code}" if self.mode == TICMODE_STANDARD else "",
                 "-letters" if self.letters_in_serial else "",
                 "" if self.saved_realtime is None else f"-rt{int(self.saved_realtime)}",
+                "" if self.serial is None else f"-sn[{self.serial}]",
             ]
         )
         return f"{'>'.join(self.sequence)}:{tags}"
@@ -108,6 +119,8 @@ class Install:
 
     @property
     def serial_number(self) -> str:
+        if self.serial is not None:
+            return self.serial
         return serial_number(self.type_code, self.letters_in_serial)
 
     @property
@@ -167,7 +180,8 @@ def measurement_of(entity: OldEntity) -> tuple[str, str] | None:
     A tag-based entity shows its TIC tag (a pilot meter's SINST1, SMAXN and
     SMAXN-1 are shown by v3's SINSTS, SMAXSN and SMAXSN-1 through their
     fallback tags). A status register entity shows the register field of the
-    same name in the old release, whose v3 field has the same bit layout.
+    same name, whatever bits its release decoded it from: each name maps onto
+    the v3 field that v3.0.0-beta6 decodes from the same bits as v3.
     """
     suffix = entity.suffix
     if suffix == "serial_connectivity":
@@ -188,13 +202,27 @@ def v3_unique_id(sn: str, measurement: tuple[str, str]) -> str:
 @dataclass
 class Group:
     measurement: tuple[str, str]
+    # Whether the meter is a pilot meter, which sends SINST1, SMAXN and SMAXN-1.
+    pilot_meter: bool
     members: list[OldEntity] = field(default_factory=list)
 
     @property
     def winners(self) -> list[OldEntity]:
-        """Entities created by the latest release among those of the measurement."""
+        """The one entity that keeps the measurement's history, in a list.
+
+        It is the entity created by the latest release among those of the
+        measurement. When that release created more than one, it is the entity of
+        the tag the meter sends: SINST1, SMAXN or SMAXN-1 on a pilot meter, SINSTS,
+        SMAXSN or SMAXSN-1 on any other meter.
+        """
         latest = max(m.last_release for m in self.members)
-        return [m for m in self.members if m.last_release == latest]
+        newest = [m for m in self.members if m.last_release == latest]
+        if len(newest) > 1:
+            newest = [
+                m for m in newest if (m.suffix in PILOT_TAG_TO_V3) == self.pilot_meter
+            ]
+        assert len(newest) == 1, f"no single entity keeps {self.measurement}: {newest}"
+        return newest
 
     @property
     def losers(self) -> list[OldEntity]:
@@ -206,8 +234,16 @@ def groups_of(install: Install) -> list[Group]:
     for entity in install.entities:
         measurement = measurement_of(entity)
         assert measurement is not None
-        groups.setdefault(measurement, Group(measurement)).members.append(entity)
+        groups.setdefault(
+            measurement, Group(measurement, install.pilot)
+        ).members.append(entity)
     return list(groups.values())
+
+
+def is_c2_status_entity(entity: OldEntity) -> bool:
+    """Whether the entity is one of v3.0.0-beta3's `stge_(1,)` ... `stge_18`, which
+    no v3 entity takes over."""
+    return re.fullmatch(r"stge_\((\d+),\)|stge_(18)", entity.suffix) is not None
 
 
 # Frames carrying every tag the install shows ----------------------------------

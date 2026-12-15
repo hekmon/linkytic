@@ -1,0 +1,354 @@
+"""Config flow (user step) and options flow tests."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import termios
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+import serialx
+import voluptuous as vol
+from homeassistant import config_entries
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResult, FlowResultType
+from pytest_homeassistant.common import MockConfigEntry
+
+from custom_components.linkytic.const import (
+    DOMAIN,
+    OPTIONS_REALTIME,
+    SETUP_PRODUCER,
+    SETUP_SERIAL,
+    SETUP_THREEPHASE,
+    SETUP_TICMODE,
+    TICMODE_HISTORIC,
+    TICMODE_STANDARD,
+)
+from custom_components.linkytic.serial_reader import LinkyMeter
+
+from .linky_fakes import FakeSerialWorld
+
+COMPONENT = Path(__file__).parents[1] / "custom_components" / "linkytic"
+
+SERIAL_NUMBERS = ("123456789012", "AB12cd34-F56")
+BY_ID_ALIAS = "/dev/serial/by-id/usb-Linky_TIC-if00-port0"
+
+
+def user_input(
+    device: str = "/dev/ttyUSB0",
+    mode: str = TICMODE_HISTORIC,
+    producer: bool = False,
+    three_phase: bool = False,
+) -> dict[str, Any]:
+    return {
+        SETUP_SERIAL: device,
+        SETUP_TICMODE: mode,
+        SETUP_PRODUCER: producer,
+        SETUP_THREEPHASE: three_phase,
+    }
+
+
+async def submit_user_step(hass: HomeAssistant, data: dict[str, Any]) -> FlowResult:
+    """Open the user step and submit the form."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    return await hass.config_entries.flow.async_configure(result["flow_id"], data)
+
+
+# G1
+
+
+@pytest.mark.parametrize("serial_number", SERIAL_NUMBERS)
+@pytest.mark.parametrize("producer", (False, True))
+@pytest.mark.parametrize("three_phase", (False, True))
+@pytest.mark.parametrize("mode", (TICMODE_HISTORIC, TICMODE_STANDARD))
+@pytest.mark.parametrize(
+    ("submitted", "by_id"),
+    (
+        ("/dev/ttyUSB0", None),
+        ("/dev/ttyUSB0", BY_ID_ALIAS),
+        ("socket://192.168.1.50:4000", None),
+        ("rfc2217://192.168.1.50:2217", None),
+    ),
+    ids=("path-no-by-id", "path-with-by-id", "socket-url", "rfc2217-url"),
+)
+async def test_user_step_creates_entry_for_readable_meter(
+    hass: HomeAssistant,
+    world: FakeSerialWorld,
+    submitted: str,
+    by_id: str | None,
+    mode: str,
+    three_phase: bool,
+    producer: bool,
+    serial_number: str,
+):
+    """A readable meter gives one entry at version 2.1, with the serial number as
+    unique id, no options, and exactly the four submitted data keys (device being
+    the by-id path when one is found)."""
+    stored = by_id or submitted
+    if by_id:
+        world.by_id[submitted] = by_id
+    world.add_meter(stored, serial_number, mode)
+
+    result = await submit_user_step(
+        hass, user_input(submitted, mode, producer, three_phase)
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entries = hass.config_entries.async_entries(DOMAIN)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry.version, entry.minor_version) == (2, 1)
+    assert entry.options == {}
+    assert entry.unique_id == serial_number
+    assert entry.data == {
+        SETUP_SERIAL: stored,
+        SETUP_TICMODE: mode,
+        SETUP_PRODUCER: producer,
+        SETUP_THREEPHASE: three_phase,
+    }
+
+
+# G2
+
+
+@pytest.mark.parametrize(
+    ("raised", "error"),
+    (
+        (TimeoutError(), "cannot_read"),
+        (serialx.SerialException("boom"), "cannot_connect"),
+        (termios.error(5, "Input/output error"), "cannot_connect"),
+        (OSError("boom"), "cannot_connect"),
+        (FileNotFoundError(2, "No such file", "/dev/ttyUSB0"), "cannot_connect"),
+        (PermissionError(13, "Permission denied", "/dev/ttyUSB0"), "cannot_connect"),
+        (ConnectionRefusedError(111, "Connection refused"), "cannot_connect"),
+    ),
+    ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else v,
+)
+async def test_user_step_shows_form_with_error_when_probing_raises(
+    hass: HomeAssistant, raised: BaseException, error: str
+):
+    """Probing that raises a timeout shows `cannot_read`; an I/O error or any other
+    OSError shows `cannot_connect`. The form comes back and no entry exists."""
+    with patch.object(LinkyMeter, "probe_serial_number", AsyncMock(side_effect=raised)):
+        result = await submit_user_step(hass, user_input())
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": error}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+@pytest.mark.parametrize(
+    "raised", (ValueError("boom"), RuntimeError("boom"), KeyError("boom"), Exception())
+)
+async def test_user_step_shows_unknown_error_and_logs_traceback_for_other_exceptions(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture, raised: Exception
+):
+    """Any exception other than the timeout and the I/O errors shows `unknown` on a
+    form with no entry created, and its traceback is logged."""
+    with patch.object(LinkyMeter, "probe_serial_number", AsyncMock(side_effect=raised)):
+        result = await submit_user_step(hass, user_input())
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown"}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+    assert any(
+        record.exc_info
+        and record.exc_info[1] is raised
+        and record.levelno >= logging.ERROR
+        for record in caplog.records
+    ), "the exception's traceback must be logged"
+
+
+async def test_user_step_errors_when_nothing_answers_on_the_port(
+    hass: HomeAssistant, world: FakeSerialWorld
+):
+    """With the real reader on a fake port: a silent port shows `cannot_read`, a port
+    that cannot be opened shows `cannot_connect`, and the transport opened for the
+    silent port is closed."""
+    world.add_silent("/dev/ttyUSB0")
+    result = await submit_user_step(hass, user_input("/dev/ttyUSB0"))
+    assert result["errors"] == {"base": "cannot_read"}
+    assert world.open_transports == []
+
+    world.add_unopenable("/dev/ttyUSB1", serialx.SerialException("cannot open"))
+    result = await submit_user_step(hass, user_input("/dev/ttyUSB1"))
+    assert result["errors"] == {"base": "cannot_connect"}
+
+    # A meter that only answers in the other TIC mode is not read in time.
+    world.add_meter("/dev/ttyUSB2", "123456789012", TICMODE_STANDARD)
+    result = await submit_user_step(hass, user_input("/dev/ttyUSB2", TICMODE_HISTORIC))
+    assert result["errors"] == {"base": "cannot_read"}
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+# G3
+
+
+@pytest.mark.parametrize("serial_number", SERIAL_NUMBERS)
+@pytest.mark.parametrize(
+    "second",
+    (
+        user_input("/dev/ttyUSB0"),
+        user_input("/dev/ttyUSB9", TICMODE_STANDARD, True, True),
+    ),
+    ids=("same-settings", "other-path-mode-producer-phase"),
+)
+async def test_user_step_aborts_when_serial_number_is_already_configured(
+    hass: HomeAssistant,
+    world: FakeSerialWorld,
+    serial_number: str,
+    second: dict[str, Any],
+):
+    """Submitting a meter whose serial number is the unique id of an entry made by
+    the flow aborts with `already_configured` and creates no entry."""
+    world.add_meter("/dev/ttyUSB0", serial_number, TICMODE_HISTORIC)
+    world.add_meter("/dev/ttyUSB9", serial_number, TICMODE_STANDARD)
+    first = await submit_user_step(hass, user_input("/dev/ttyUSB0"))
+    assert first["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    result = await submit_user_step(hass, second)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+# G4
+
+
+def lookup(tree: dict[str, Any], dotted: str) -> Any:
+    node: Any = tree
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+async def keys_the_flows_can_show(
+    hass: HomeAssistant, world: FakeSerialWorld
+) -> set[str]:
+    """Translation keys of every label, step description, error and abort reason."""
+    keys: set[str] = set()
+
+    world.add_meter("/dev/ttyUSB0", "123456789012")
+    form = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert form["type"] is FlowResultType.FORM
+    keys.add(f"config.step.{form['step_id']}.description")
+    keys.update(
+        f"config.step.{form['step_id']}.data.{marker}"
+        for marker in form["data_schema"].schema
+    )
+    hass.config_entries.flow.async_abort(form["flow_id"])
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=1,
+        unique_id="123456789012",
+        data=user_input(),
+    )
+    entry.add_to_hass(hass)
+    options = await hass.config_entries.options.async_init(entry.entry_id)
+    assert options["type"] is FlowResultType.FORM
+    keys.add(f"options.step.{options['step_id']}.description")
+    keys.update(
+        f"options.step.{options['step_id']}.data.{marker}"
+        for marker in options["data_schema"].schema
+    )
+    hass.config_entries.options.async_abort(options["flow_id"])
+
+    keys.update(
+        f"config.error.{key}" for key in ("cannot_read", "cannot_connect", "unknown")
+    )
+    keys.update(
+        f"config.abort.{reason}"
+        for reason in ("already_configured", "already_in_progress")
+    )
+    return keys
+
+
+@pytest.mark.parametrize(
+    "translation_file", ("translations/en.json", "translations/fr.json")
+)
+async def test_everything_the_flows_can_show_has_a_readable_translation(
+    hass: HomeAssistant, world: FakeSerialWorld, translation_file: str
+):
+    """Each field label, step description, error key and abort reason of the config
+    and options flows is a non-empty string, not a `[%key:...]` reference, in the
+    translation file Home Assistant reads."""
+    tree = json.loads((COMPONENT / translation_file).read_text(encoding="utf-8"))
+    unreadable = sorted(
+        key
+        for key in await keys_the_flows_can_show(hass, world)
+        if not isinstance(text := lookup(tree, key), str)
+        or not text.strip()
+        or re.search(r"\[%key:", text)
+    )
+    assert unreadable == []
+
+
+async def test_strings_json_holds_every_key_the_flows_can_show(
+    hass: HomeAssistant, world: FakeSerialWorld
+):
+    """strings.json defines the same keys as the translation files."""
+    tree = json.loads((COMPONENT / "strings.json").read_text(encoding="utf-8"))
+    missing = sorted(
+        key
+        for key in await keys_the_flows_can_show(hass, world)
+        if not isinstance(lookup(tree, key), str)
+    )
+    assert missing == []
+
+
+# G5
+
+
+def shown_default(result: FlowResult, key: str) -> Any:
+    for marker in result["data_schema"].schema:
+        if marker == key:
+            assert isinstance(marker, vol.Marker)
+            return marker.default()
+    raise AssertionError(f"{key} is not in the form")
+
+
+@pytest.mark.parametrize("saved", ((True,), (False,), (True, False), (False, True)))
+async def test_options_form_stores_real_time_and_shows_it_back(
+    hass: HomeAssistant, saved: tuple[bool, ...]
+):
+    """Saving the options form stores `{"real_time": <bool>}`, and the form then
+    shows the stored value."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=1,
+        unique_id="123456789012",
+        data=user_input(),
+    )
+    entry.add_to_hass(hass)
+
+    for value in saved:
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        assert form["type"] is FlowResultType.FORM
+        assert form["step_id"] == "init"
+        result = await hass.config_entries.options.async_configure(
+            form["flow_id"], {OPTIONS_REALTIME: value}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options == {OPTIONS_REALTIME: value}
+
+        again = await hass.config_entries.options.async_init(entry.entry_id)
+        assert shown_default(again, OPTIONS_REALTIME) is value
+        hass.config_entries.options.async_abort(again["flow_id"])

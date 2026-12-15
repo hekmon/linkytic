@@ -4,7 +4,7 @@
       "user": {
         "description": "If you need help to fill this form, please check the [readme]({url_help}).",
         "data": {
-          "serial_device": "Path/URL to the serial device",
+          "device": "Path/URL to the serial device",
           "tic_mode": "TIC mode",
           "producer_mode": "Producer mode (standard mode only)",
           "three_phase": "Three-Phase"
@@ -17,7 +17,8 @@
       "unknown": "Unexpected error"
     },
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "Device is already configured",
+      "already_in_progress": "This is already being configured. Finish the existing configuration before starting again."
     }
   },
   "options": {

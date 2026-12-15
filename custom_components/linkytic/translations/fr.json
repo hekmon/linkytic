@@ -4,7 +4,7 @@
       "user": {
         "description": "Si vous avez besoin d'aide pour remplir ces champs de configuration, allez voir le fichier [lisezmoi]({url_help}).",
         "data": {
-          "serial_device": "Chemin/Adresse vers le périphérique série",
+          "device": "Chemin/Adresse vers le périphérique série",
           "tic_mode": "Mode TIC",
           "producer_mode": "Mode producteur (seulement pour le mode standard)",
           "three_phase": "Triphasé"
@@ -17,7 +17,8 @@
       "unknown": "Erreur inattendue"
     },
     "abort": {
-      "already_configured": "Le périphérique est déjà configuré"
+      "already_configured": "Le périphérique est déjà configuré",
+      "already_in_progress": "La configuration est déjà en cours. Veuillez terminer la configuration actuelle avant de recommencer."
     }
   },
   "options": {

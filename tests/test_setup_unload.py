@@ -67,7 +67,7 @@ def make_unreadable(world: FakeSerialWorld, failure: str) -> None:
         world.add_unopenable(PORT, errors[failure])
 
 
-# G6
+# Meter not reachable at setup
 
 FAILURES = (
     "timeout",
@@ -102,7 +102,7 @@ async def test_setup_retries_and_leaves_no_transport_open_when_meter_cannot_be_r
     assert world.open_transports == []
 
 
-# G7
+# Another meter than the entry's
 
 
 @pytest.mark.parametrize("mode", MODES)

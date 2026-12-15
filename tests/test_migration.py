@@ -177,7 +177,7 @@ async def setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
 def assert_migrated(
     entry: MockConfigEntry, install: Install, expected_device: str
 ) -> None:
-    """G9: loaded at 2.1, with the four data keys, same options, serial number as unique id."""
+    """Loaded at 2.1, with the four data keys, same options, serial number as unique id."""
     assert entry.state is ConfigEntryState.LOADED
     assert (entry.version, entry.minor_version) == (2, 1)
     assert entry.data == {
@@ -539,7 +539,7 @@ async def test_user_step_aborts_for_a_meter_whose_entry_came_from_migration(
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
 
-# G10
+# History of the entities of an install whose last group is B or D
 
 
 @pytest.mark.parametrize("install", HISTORY_INSTALLS + HISTORY_VARIANTS, ids=ids)
@@ -558,7 +558,7 @@ async def test_migration_keeps_history_of_entities_v3_still_provides(
     assert_history_kept(hass, entry, install, before)
 
 
-# G11
+# Meter not readable during migration
 
 UNREADABLE = {
     "serial-exception": lambda w, p: w.add_unopenable(p, serialx.SerialException("x")),

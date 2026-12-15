@@ -64,7 +64,7 @@ async def submit_user_step(hass: HomeAssistant, data: dict[str, Any]) -> FlowRes
     return await hass.config_entries.flow.async_configure(result["flow_id"], data)
 
 
-# G1
+# A readable meter
 
 
 @pytest.mark.parametrize("serial_number", SERIAL_NUMBERS)
@@ -118,7 +118,7 @@ async def test_user_step_creates_entry_for_readable_meter(
     }
 
 
-# G2
+# Probing that raises
 
 
 @pytest.mark.parametrize(
@@ -312,7 +312,7 @@ async def test_user_step_aborts_when_serial_number_is_already_configured(
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
 
-# G4
+# Translations
 
 
 def lookup(tree: dict[str, Any], dotted: str) -> Any:
@@ -402,7 +402,7 @@ async def test_strings_json_holds_every_key_the_flows_can_show(
     assert missing == []
 
 
-# G5
+# Options
 
 
 def shown_default(result: FlowResult, key: str) -> Any:

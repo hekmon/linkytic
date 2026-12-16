@@ -13,7 +13,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect (check the logs)",
-      "cannot_read": "Serial open successfully but an error occured while reading a line (check the logs)",
+      "cannot_read": "Serial open successfully but an error occurred while reading a line (check the logs)",
       "unknown": "Unexpected error"
     },
     "abort": {

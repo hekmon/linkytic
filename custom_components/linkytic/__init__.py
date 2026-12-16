@@ -43,7 +43,7 @@ async def async_setup_entry(
     # Timeout waiting for S/N to be read.
     except TimeoutError as e:
         raise ConfigEntryNotReady(
-            "Connected to serial port but coulnd't read serial number before timeout: check if TIC is connected and active."
+            "Connected to serial port but couldn't read serial number before timeout: check if TIC is connected and active."
         ) from e
 
     # Error when opening serial port.
@@ -272,8 +272,10 @@ async def _migrate_entities_unique_id(
         # before it already renamed. The entry holding the id keeps it, with its
         # history, and this one is left as it is: the registry refuses an id in use.
         # Only this config entry's entries count. An id held by another config entry
-        # belongs to a second entry for the meter: renaming raises, and the migration
-        # stops until the user removes one of the two entries.
+        # belongs to a second entry for the same meter, or for a meter whose serial
+        # number gives the same ids. Renaming raises and leaves this entry in migration
+        # error. Once the user has removed one of the two entries, the migration runs
+        # again at the next start of Home Assistant, not before.
         if (entity.domain, new_unique_id) in held_unique_ids:
             continue
 

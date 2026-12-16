@@ -11,9 +11,16 @@ beta3) and D (v3.0.0-beta4 .. beta6), the script exports the release's own
 Python files with `git show <tag>:<path>`, imports its `sensor.py` and
 `binary_sensor.py` against a stand-in serial reader, runs the release's own
 `async_setup_entry` for every configuration the release's config flow offers,
-and records the unique id of every entity the release adds. Releases whose
-output is identical for every configuration share one shape; the file keeps one
-representative tag per shape and fails if two tags of a shape differ.
+and records the unique id of every entity the release adds, in the order it
+adds them: the sensor platform's, then the binary_sensor platform's. Home
+Assistant registers a platform's entities in that order. It adds them one at a
+time, and when it updates them first, the updates also run one at a time,
+because these releases' entities update synchronously and set no
+PARALLEL_UPDATES. It sets the two platforms up concurrently, so where an
+install's registry has the binary sensors among the sensors is not known.
+Releases whose output is identical for every configuration share one shape;
+the file keeps one representative tag per shape and fails if two tags of a
+shape differ.
 """
 
 from __future__ import annotations
@@ -215,7 +222,7 @@ def main() -> None:
                 if OFFERS_PRODUCER[shape]:
                     data["producer_mode"] = producer
                 key = f"{mode}|{int(three_phase)}|{int(producer)}|{type_code}"
-                ids = sorted(entities_of(tag, data, type_code))
+                ids = entities_of(tag, data, type_code)
                 if by_config.setdefault(key, ids) != ids:
                     raise SystemExit(f"{tag} differs from the rest of shape {shape}")
         prefix = f"linkytic_{ENTRY_ID}_"

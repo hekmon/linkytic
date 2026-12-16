@@ -230,6 +230,7 @@ async def _migrate_entities_unique_id(
         for entity in entities
         if entity.unique_id.startswith(old_prefix)
     }
+    held_unique_ids = {(entity.domain, entity.unique_id) for entity in entities}
 
     migrate_entities: dict[str, str] = {}
 
@@ -252,6 +253,10 @@ async def _migrate_entities_unique_id(
         # to the one an earlier release had created. The meter only ever sent the
         # pilot tag, so that entity holds its history and takes the v3 id, and the
         # entity of the tag the meter never sent is left as it is.
+        # Only an old id counts here. v3.0.0rc0 renamed SINST1's entity to
+        # `<serial>_sinst1`, an id no v3 entity uses. Where it did so and stopped
+        # before renaming SINSTS's entity, SINST1's entry keeps the id rc0 gave it,
+        # and SINSTS's entity takes the v3 id.
         if (entity.domain, _PILOT_TAG_OF.get(old_suffix)) in old_suffixes:
             continue
 
@@ -259,7 +264,20 @@ async def _migrate_entities_unique_id(
             # entity is not in the migration table, just remove the domain prefix and update the entry_id
             new_suffix = old_suffix
 
-        migrate_entities[entity.entity_id] = slugify(f"{serial_number}_{new_suffix}")
+        new_unique_id = slugify(f"{serial_number}_{new_suffix}")
+
+        # An earlier attempt that raised partway may already have given this id to
+        # the other entity of the same measurement. v3.0.0rc0 renamed both entities of
+        # SMAXSN, or of SMAXSN-1, to one id, and raised at the second with the entries
+        # before it already renamed. The entry holding the id keeps it, with its
+        # history, and this one is left as it is: the registry refuses an id in use.
+        # Only this config entry's entries count. An id held by another config entry
+        # belongs to a second entry for the meter: renaming raises, and the migration
+        # stops until the user removes one of the two entries.
+        if (entity.domain, new_unique_id) in held_unique_ids:
+            continue
+
+        migrate_entities[entity.entity_id] = new_unique_id
 
         _LOGGER.debug(
             "Updating entity %s from unique id `%s` to `%s`",

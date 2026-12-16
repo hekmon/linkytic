@@ -4,8 +4,8 @@
 for every release tag of groups B (v2.0.0-beta1 .. v2.0.8), C (v3.0.0-beta1 ..
 beta3) and D (v3.0.0-beta4 .. beta6), it ran that release's own `sensor.py` and
 `binary_sensor.py` setup (`git show <tag>:<path>`) for every configuration the
-release's config flow offers, and recorded the unique id of each entity added.
-One fixture is kept per distinct shape:
+release's config flow offers, and recorded the unique id of each entity added,
+in the order the release added them. One fixture is kept per distinct shape:
 
     B   v2.0.8        every B tag gives the same entities
     C1  v3.0.0-beta2  beta1 and beta2: the status register sensors share `stge`
@@ -145,6 +145,19 @@ class Install:
             for platform, suffix in self.release_entities(shape):
                 last[(platform, suffix)] = index
         return [OldEntity(p, s, i) for (p, s), i in sorted(last.items())]
+
+    @property
+    def entities_in_creation_order(self) -> list[OldEntity]:
+        """The entities in the order the releases created their registry entries.
+
+        Each release adds its entities in its own order, and an entity that an
+        earlier release created keeps its place when a later one adds it again.
+        """
+        first: dict[tuple[str, str], int] = {}
+        for shape in self.sequence:
+            for platform, suffix in self.release_entities(shape):
+                first.setdefault((platform, suffix), len(first))
+        return sorted(self.entities, key=lambda e: first[(e.platform, e.suffix)])
 
     def entry_data(self, device: str) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -310,12 +323,19 @@ def old_unique_id(entry_id: str, entity: OldEntity) -> str:
     return f"linkytic_{entry_id}_{entity.suffix}"
 
 
-def build_registry(hass, entry, install: Install) -> dict[OldEntity, RegistryEntry]:
-    """Create the install's registry entries, customized in turn."""
+def build_registry(
+    hass, entry, install: Install, entities: list[OldEntity] | None = None
+) -> dict[OldEntity, RegistryEntry]:
+    """Create the install's registry entries, customized in turn.
+
+    They are created in the order of `entities`, by default `install.entities`
+    (sorted by platform and suffix). Each is customized before the next one is
+    created, so the registry lists them in that order.
+    """
     registry = er.async_get(hass)
     area = ar.async_get(hass).async_create("Technical room")
     created: dict[OldEntity, RegistryEntry] = {}
-    for index, entity in enumerate(install.entities):
+    for index, entity in enumerate(install.entities if entities is None else entities):
         reg_entry = registry.async_get_or_create(
             entity.platform,
             DOMAIN,
@@ -377,3 +397,43 @@ def snapshot_all(hass, entry) -> dict[str, tuple]:
         e.id: snapshot(e)
         for e in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
+
+
+# Registry left by v3.0.0rc0's migration -----------------------------------------
+
+
+def rc0_unique_id(serial_number: str, entity: OldEntity) -> str:
+    """The unique id v3.0.0rc0's migration gave the registry entry of an old entity.
+
+    rc0 slugified the serial number and mapped the suffixes as this migration does,
+    with two exceptions: it had no row for SINST1, whose entry became
+    `<serial>_sinst1`, and it renamed v3.0.0-beta3's `stge_(n,)` entries to
+    `<serial>_stge_n`. No v3 entity uses either id.
+    """
+    serial = slugify(serial_number)
+    if entity.suffix == "sinst1" or is_c2_status_entity(entity):
+        return slugify(f"{serial}_{entity.suffix}")
+    return v3_unique_id(serial, measurement_of(entity))
+
+
+def rename_as_rc0_did(
+    hass, entry, install: Install, created: dict[OldEntity, RegistryEntry]
+) -> None:
+    """Rename the install's registry entries as v3.0.0rc0's migration did.
+
+    rc0 renamed the entries in registry order and raised at the first id already
+    in use, leaving the entries before it renamed and the config entry at its
+    release version. It mapped SMAXN onto SMAXSN's id and SMAXN-1 onto SMAXSN-1's,
+    so it raised on every install holding both entities of either measurement.
+    """
+    registry = er.async_get(hass)
+    entity_of = {reg_entry.id: entity for entity, reg_entry in created.items()}
+    for reg_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+        new_unique_id = rc0_unique_id(install.serial_number, entity_of[reg_entry.id])
+        try:
+            registry.async_update_entity(
+                reg_entry.entity_id, new_unique_id=new_unique_id
+            )
+        except ValueError:
+            return
+    raise AssertionError(f"v3.0.0rc0's migration completes on {install.id}")

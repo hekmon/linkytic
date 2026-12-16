@@ -6,7 +6,7 @@ import contextlib
 import itertools
 from collections.abc import Iterator
 from datetime import timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.linkytic.const import (
@@ -32,6 +33,7 @@ from custom_components.linkytic.const import (
 from .linky_fakes import FakeSerialWorld
 from .release_installs import (
     BY_ID_PATH,
+    PILOT_TAG_TO_V3,
     TYPED_PATH,
     Install,
     OldEntity,
@@ -39,6 +41,10 @@ from .release_installs import (
     frame_tags,
     groups_of,
     is_c2_status_entity,
+    measurement_of,
+    old_unique_id,
+    rc0_unique_id,
+    rename_as_rc0_did,
     snapshot,
     snapshot_all,
     v3_unique_id,
@@ -133,13 +139,15 @@ async def make_install(
     by_id_then: bool = True,
     by_id_now: bool = True,
     readable: bool = True,
+    entities: list[OldEntity] | None = None,
 ) -> tuple[MockConfigEntry, dict[OldEntity, er.RegistryEntry], str]:
     """Entry and registry as the releases left them, and the device path expected
     after migration.
 
     By-id aliases: release D stores `usb.get_serial_by_id(path)` at its creation or
     upgrade (`by_id_then`); the migration looks the path up again for B and C
-    installs (`by_id_now`).
+    installs (`by_id_now`). The registry lists its entries in the order of
+    `entities`, sorted by platform and suffix by default.
     """
     d_last = install.last_group == "D"
     stored = BY_ID_PATH if (d_last and by_id_then) else TYPED_PATH
@@ -153,7 +161,7 @@ async def make_install(
         options=install.options,
     )
     entry.add_to_hass(hass)
-    old = build_registry(hass, entry, install)
+    old = build_registry(hass, entry, install, entities)
 
     world.by_id = {TYPED_PATH: BY_ID_PATH} if by_id_now else {}
     if d_last:
@@ -195,11 +203,14 @@ def assert_history_kept(
     entry: MockConfigEntry,
     install: Install,
     before: dict[OldEntity, er.RegistryEntry],
+    *,
+    keepers: dict[tuple[str, str], OldEntity] | None = None,
 ) -> None:
     """For each measurement, the entity of the latest release (of the tag the meter
-    sends, when that release created two) keeps its registry entry (entity id and
-    customizations), nothing else holds the measurement's v3 unique id, and the other
-    entities of that measurement are left as they were."""
+    sends, when that release created two), or the one `keepers` names, keeps its
+    registry entry (entity id and customizations), nothing else holds the
+    measurement's v3 unique id, and the other entities of that measurement are left
+    as they were."""
     registry = er.async_get(hass)
     after = {
         e.id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
@@ -208,18 +219,19 @@ def assert_history_kept(
     for group in groups_of(install):
         uid = v3_unique_id(install.serial_number, group.measurement)
         holders = [e for e in after.values() if e.unique_id == uid]
-        winners = {before[w].id: w for w in group.winners}
+        expected = group.winners if keepers is None else [keepers[group.measurement]]
+        winners = {before[w].id: w for w in expected}
         if len(holders) != 1:
             problems.append(
                 f"{group.measurement}: {len(holders)} registry entries hold {uid} "
-                f"(expected the one of {[w.suffix for w in group.winners]})"
+                f"(expected the one of {[w.suffix for w in expected]})"
             )
             continue
         holder = holders[0]
         if holder.id not in winners:
             problems.append(
                 f"{group.measurement}: {uid} is held by {holder.entity_id}, "
-                f"not by the entry of {[w.suffix for w in group.winners]}"
+                f"not by the entry of {[w.suffix for w in expected]}"
             )
             continue
         old = before[winners[holder.id]]
@@ -248,7 +260,7 @@ def assert_history_kept(
         if holder.disabled_by is None and hass.states.get(holder.entity_id) is None:
             problems.append(f"{group.measurement}: {holder.entity_id} has no state")
         for other in group.members:
-            if other is winners[holder.id]:
+            if other == winners[holder.id]:
                 continue
             kept = after.get(before[other].id)
             if kept is None or (
@@ -308,17 +320,25 @@ def assert_unclaimed_entries_unchanged(
     install: Install,
     before: dict[OldEntity, er.RegistryEntry],
     claimed: set[tuple[str, str]],
+    *,
+    keepers: dict[tuple[str, str], OldEntity] | None = None,
 ) -> None:
     """Every registry entry of the install that no v3 entity takes over is exactly as
-    it was. That covers the entities a measurement's history does not go to, the
-    `stge_(n,)` entities of v3.0.0-beta3, and any entry whose unique id no v3 entity
-    uses."""
+    it was. That covers the entities a measurement's history does not go to (all but
+    the one `keepers` names, when given), the `stge_(n,)` entities of
+    v3.0.0-beta3, and any entry whose unique id no v3 entity uses."""
     registry = er.async_get(hass)
     after = {
         e.id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
     not_taken_over = {
-        loser for group in groups_of(install) for loser in group.losers
+        loser
+        for group in groups_of(install)
+        for loser in (
+            group.losers
+            if keepers is None
+            else [m for m in group.members if m != keepers[group.measurement]]
+        )
     } | {entity for entity in before if is_c2_status_entity(entity)}
     problems: list[str] = []
     for entity, old in before.items():
@@ -500,6 +520,303 @@ async def test_migration_run_again_after_some_entries_were_renamed_completes(
 
     assert_migrated(entry, install, expected_device)
     assert_history_kept(hass, entry, install, before)
+
+
+# Installs an earlier migration attempt left half-migrated: it raised after renaming
+# some registry entries, so the entry is still at its release version.
+
+PILOT_TAG_OF = {standard: pilot for pilot, standard in PILOT_TAG_TO_V3.items()}
+
+
+def holds_both_tags(install: Install, standard: str) -> bool:
+    sensors = {e.suffix for e in install.entities if e.platform == "sensor"}
+    return {standard, PILOT_TAG_OF[standard]} <= sensors
+
+
+# v3.0.0rc0's migration mapped both entities of SMAXSN, and of SMAXSN-1, onto one id,
+# so it raised partway on every install holding both entities of either.
+RC0_STOPPED_INSTALLS = [
+    install
+    for install in ALL_INSTALLS + VARIANTS
+    if holds_both_tags(install, "smaxsn") or holds_both_tags(install, "smaxsn-1")
+]
+
+
+class RegistryOrder(NamedTuple):
+    """The order of the registry when v3.0.0rc0's migration ran, and what it left.
+
+    rc0 renamed the entries in registry order, so the order decides which ones it
+    had renamed when it raised. The order is the one the releases created the
+    entries in, or another (sorted by platform and suffix), with the entries whose
+    entity id the user renamed moved to the end: Home Assistant moves an entry
+    there when its entity id changes, and keeps that order across restarts.
+    """
+
+    creation: bool
+    renamed_by_user: tuple[str, ...]
+    # For SINSTS, SMAXSN and SMAXSN-1: the ids rc0 left on the standard tag's entry
+    # and on the pilot tag's. "v3" is the measurement's v3 id, "rc0" the id rc0 gave
+    # SINST1 (`<serial>_sinst1`, which no v3 entity uses), "old" an id not renamed.
+    left_by_rc0: dict[str, tuple[str, str]]
+    # The tag whose entry keeps the history of SINSTS, SMAXSN and SMAXSN-1.
+    keeps_history: dict[str, str]
+
+
+RC0_ORDERS = {
+    "creation-order": RegistryOrder(
+        creation=True,
+        renamed_by_user=(),
+        left_by_rc0={
+            "sinsts": ("v3", "rc0"),
+            "smaxsn": ("v3", "old"),
+            "smaxsn-1": ("v3", "old"),
+        },
+        keeps_history={"sinsts": "sinsts", "smaxsn": "smaxsn", "smaxsn-1": "smaxsn-1"},
+    ),
+    "sorted": RegistryOrder(
+        creation=False,
+        renamed_by_user=(),
+        left_by_rc0={
+            "sinsts": ("v3", "rc0"),
+            "smaxsn": ("old", "v3"),
+            "smaxsn-1": ("old", "v3"),
+        },
+        keeps_history={"sinsts": "sinsts", "smaxsn": "smaxn", "smaxsn-1": "smaxn-1"},
+    ),
+    "user-renamed-sinsts": RegistryOrder(
+        creation=True,
+        renamed_by_user=("sinsts",),
+        left_by_rc0={
+            "sinsts": ("old", "rc0"),
+            "smaxsn": ("v3", "old"),
+            "smaxsn-1": ("v3", "old"),
+        },
+        keeps_history={"sinsts": "sinsts", "smaxsn": "smaxsn", "smaxsn-1": "smaxsn-1"},
+    ),
+    "user-renamed-sinst1": RegistryOrder(
+        creation=True,
+        renamed_by_user=("sinst1",),
+        left_by_rc0={
+            "sinsts": ("v3", "old"),
+            "smaxsn": ("v3", "old"),
+            "smaxsn-1": ("v3", "old"),
+        },
+        keeps_history={"sinsts": "sinsts", "smaxsn": "smaxsn", "smaxsn-1": "smaxsn-1"},
+    ),
+    "user-renamed-sinsts-and-sinst1": RegistryOrder(
+        creation=True,
+        renamed_by_user=("sinsts", "sinst1"),
+        left_by_rc0={
+            "sinsts": ("old", "old"),
+            "smaxsn": ("v3", "old"),
+            "smaxsn-1": ("v3", "old"),
+        },
+        keeps_history={"sinsts": "sinst1", "smaxsn": "smaxsn", "smaxsn-1": "smaxsn-1"},
+    ),
+    "user-renamed-smaxsn-and-smaxsn-1": RegistryOrder(
+        creation=True,
+        renamed_by_user=("smaxsn", "smaxsn-1"),
+        left_by_rc0={
+            "sinsts": ("v3", "rc0"),
+            "smaxsn": ("old", "v3"),
+            "smaxsn-1": ("old", "v3"),
+        },
+        keeps_history={"sinsts": "sinsts", "smaxsn": "smaxn", "smaxsn-1": "smaxn-1"},
+    ),
+}
+
+
+def registry_entries(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    created: dict[OldEntity, er.RegistryEntry],
+) -> dict[OldEntity, er.RegistryEntry]:
+    """The install's registry entries as they are now."""
+    registry = er.async_get(hass)
+    now = {e.id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)}
+    return {entity: now[reg_entry.id] for entity, reg_entry in created.items()}
+
+
+def pair_ids(
+    install: Install, entry: MockConfigEntry, half: dict[OldEntity, er.RegistryEntry]
+) -> dict[str, tuple[str, str]]:
+    """For SINSTS, SMAXSN and SMAXSN-1, what the standard tag's entry and the pilot
+    tag's hold: "old", "v3", "rc0" (as in `RegistryOrder`), or the id itself."""
+
+    def held(suffix: str) -> str:
+        (entity,) = [e for e in half if e.platform == "sensor" and e.suffix == suffix]
+        uid = half[entity].unique_id
+        if uid == old_unique_id(entry.entry_id, entity):
+            return "old"
+        if uid == v3_unique_id(install.serial_number, measurement_of(entity)):
+            return "v3"
+        if uid == rc0_unique_id(install.serial_number, entity):
+            return "rc0"
+        return uid
+
+    return {
+        standard: (held(standard), held(pilot))
+        for standard, pilot in PILOT_TAG_OF.items()
+    }
+
+
+def keepers_on_half_migrated(
+    install: Install, entry: MockConfigEntry, half: dict[OldEntity, er.RegistryEntry]
+) -> dict[tuple[str, str], OldEntity]:
+    """For each measurement of a half-migrated install, the entity whose registry
+    entry keeps the history, from the entries as the next attempt finds them.
+
+    An entry the earlier attempt renamed keeps the id it was given. When that id is
+    the measurement's v3 id, that entry keeps the history. When it is an id no v3
+    entity uses, the other entity, still under its old id, takes the v3 id. When the
+    earlier attempt renamed none of them, the rule of a release install applies.
+    """
+    keepers: dict[tuple[str, str], OldEntity] = {}
+    for group in groups_of(install):
+        uid = v3_unique_id(install.serial_number, group.measurement)
+        renamed = [
+            m
+            for m in group.members
+            if half[m].unique_id != old_unique_id(entry.entry_id, m)
+        ]
+        holding = [m for m in renamed if half[m].unique_id == uid]
+        if holding:
+            (keeper,) = holding
+        elif renamed:
+            (keeper,) = [m for m in group.members if m not in renamed]
+        else:
+            (keeper,) = group.winners
+        keepers[group.measurement] = keeper
+    return keepers
+
+
+# The orders with the user's renames change which ids rc0 left on the three pairs
+# the same way on every install. They run on one install for each way an install
+# comes to hold both entities of a pair, which covers both pilot types, three-phase,
+# producer and a serial number with punctuation.
+USER_RENAME_INSTALLS = [
+    Install(("D4",), TICMODE_STANDARD, False, False, "67"),
+    Install(("B", "D4"), TICMODE_STANDARD, True, False, "67"),
+    Install(("C1", "D4"), TICMODE_STANDARD, True, True, "67", serial="Ab.167 cD-4."),
+    Install(("C1", "D6"), TICMODE_STANDARD, False, True, "67"),
+    Install(("C2", "D6"), TICMODE_STANDARD, True, True, "68"),
+    Install(("D4", "D6"), TICMODE_STANDARD, False, False, "68"),
+    Install(("D4", "D6"), TICMODE_STANDARD, False, True, "67"),
+]
+RC0_CASES = [
+    (install, order)
+    for order, case in RC0_ORDERS.items()
+    for install in (
+        USER_RENAME_INSTALLS if case.renamed_by_user else RC0_STOPPED_INSTALLS
+    )
+]
+
+
+@pytest.mark.parametrize(
+    ("install", "order"),
+    RC0_CASES,
+    ids=[f"{install.id}-{order}" for install, order in RC0_CASES],
+)
+async def test_install_v3_0_0rc0_left_half_migrated_is_migrated_and_keeps_history(
+    hass: HomeAssistant, world: FakeSerialWorld, install: Install, order: str
+):
+    """v3.0.0rc0's migration raised on these installs after renaming the entries that
+    came before the second entity of SMAXSN or SMAXSN-1 in the registry, leaving the
+    entry at its release version. The next attempt migrates the entry. A
+    measurement's history stays with the entry rc0 gave its v3 id. When rc0 gave the
+    pilot tag's entry an id no v3 entity uses, it goes to the other entry, still under
+    its old id. When rc0 renamed neither, the rule of a release install applies.
+    Every entry no v3 entity takes over is left as rc0 left it."""
+    case = RC0_ORDERS[order]
+    entry, created, expected_device = await make_install(
+        hass,
+        world,
+        install,
+        entities=install.entities_in_creation_order if case.creation else None,
+    )
+    registry = er.async_get(hass)
+    sensors = {e.suffix: r for e, r in created.items() if e.platform == "sensor"}
+    for suffix in case.renamed_by_user:
+        registry.async_update_entity(
+            sensors[suffix].entity_id, new_entity_id=f"sensor.my_{slugify(suffix)}"
+        )
+    rename_as_rc0_did(hass, entry, install, created)
+    half = registry_entries(hass, entry, created)
+    assert pair_ids(install, entry, half) == case.left_by_rc0
+    keepers = keepers_on_half_migrated(install, entry, half)
+    assert {
+        standard: keepers[("tag", standard)].suffix for standard in PILOT_TAG_OF
+    } == case.keeps_history
+
+    with recorded_claims() as claimed:
+        await setup_entry(hass, entry)
+
+    assert_migrated(entry, install, expected_device)
+    assert_unclaimed_entries_unchanged(
+        hass, entry, install, half, claimed, keepers=keepers
+    )
+    assert_history_kept(hass, entry, install, half, keepers=keepers)
+
+
+@pytest.mark.parametrize("install", RC0_STOPPED_INSTALLS, ids=ids)
+async def test_install_this_migration_left_half_migrated_is_migrated_and_keeps_history(
+    hass: HomeAssistant, world: FakeSerialWorld, install: Install
+):
+    """When this migration raises partway, here because another entry for the same
+    meter already holds the new id of the last entry it renames, the entries before
+    it keep their new ids and the entry stays at its release version. On these
+    installs they include pilot tags' entries, while the standard tags' entries keep
+    their old ids. Once the other entry is removed and Home Assistant starts again, the
+    next attempt migrates the entry, and each measurement's history stays with the
+    entry the first attempt renamed."""
+    order = install.entities_in_creation_order
+    entry, created, expected_device = await make_install(
+        hass, world, install, entities=order
+    )
+    release_data = dict(entry.data)
+    winner = {group.measurement: group.winners[0] for group in groups_of(install)}
+    renamed = [
+        e
+        for e in order
+        if winner[measurement_of(e)] == e and not is_c2_status_entity(e)
+    ]
+    other = MockConfigEntry(
+        domain=DOMAIN, version=2, minor_version=1, unique_id=install.serial_number
+    )
+    other.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        renamed[-1].platform,
+        DOMAIN,
+        v3_unique_id(install.serial_number, measurement_of(renamed[-1])),
+        config_entry=other,
+    )
+
+    await setup_entry(hass, entry)
+
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    assert (entry.version, dict(entry.data)) == (1, release_data)
+    half = registry_entries(hass, entry, created)
+    assert {entity: e.unique_id for entity, e in half.items()} == {
+        entity: (
+            v3_unique_id(install.serial_number, measurement_of(entity))
+            if entity in renamed[:-1]
+            else old_unique_id(entry.entry_id, entity)
+        )
+        for entity in half
+    }
+
+    await hass.config_entries.async_remove(other.entry_id)
+    # A migration error lasts until Home Assistant starts again, which this stands for.
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    keepers = keepers_on_half_migrated(install, entry, half)
+    with recorded_claims() as claimed:
+        await setup_entry(hass, entry)
+
+    assert_migrated(entry, install, expected_device)
+    assert_unclaimed_entries_unchanged(
+        hass, entry, install, half, claimed, keepers=keepers
+    )
+    assert_history_kept(hass, entry, install, half, keepers=keepers)
 
 
 # Adding a meter whose entry came from migration

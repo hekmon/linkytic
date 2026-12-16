@@ -215,8 +215,6 @@ def v3_unique_id(sn: str, measurement: tuple[str, str]) -> str:
 @dataclass
 class Group:
     measurement: tuple[str, str]
-    # Whether the meter is a pilot meter, which sends SINST1, SMAXN and SMAXN-1.
-    pilot_meter: bool
     members: list[OldEntity] = field(default_factory=list)
 
     @property
@@ -225,15 +223,14 @@ class Group:
 
         It is the entity created by the latest release among those of the
         measurement. When that release created more than one, it is the entity of
-        the tag the meter sends: SINST1, SMAXN or SMAXN-1 on a pilot meter, SINSTS,
-        SMAXSN or SMAXSN-1 on any other meter.
+        SINST1, SMAXN or SMAXN-1, whatever meter answers at migration:
+        v3.0.0-beta4 created both entities only for type-67 meters, which send
+        those tags, so the entities the install holds say which tag its meter sent.
         """
         latest = max(m.last_release for m in self.members)
         newest = [m for m in self.members if m.last_release == latest]
         if len(newest) > 1:
-            newest = [
-                m for m in newest if (m.suffix in PILOT_TAG_TO_V3) == self.pilot_meter
-            ]
+            newest = [m for m in newest if m.suffix in PILOT_TAG_TO_V3]
         assert len(newest) == 1, f"no single entity keeps {self.measurement}: {newest}"
         return newest
 
@@ -247,9 +244,7 @@ def groups_of(install: Install) -> list[Group]:
     for entity in install.entities:
         measurement = measurement_of(entity)
         assert measurement is not None
-        groups.setdefault(
-            measurement, Group(measurement, install.pilot)
-        ).members.append(entity)
+        groups.setdefault(measurement, Group(measurement)).members.append(entity)
     return list(groups.values())
 
 

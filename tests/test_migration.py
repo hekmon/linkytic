@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 from collections.abc import Iterator
 from datetime import timedelta
@@ -205,19 +206,23 @@ def assert_history_kept(
     before: dict[OldEntity, er.RegistryEntry],
     *,
     keepers: dict[tuple[str, str], OldEntity] | None = None,
+    serial_number: str | None = None,
 ) -> None:
-    """For each measurement, the entity of the latest release (of the tag the meter
-    sends, when that release created two), or the one `keepers` names, keeps its
+    """For each measurement, the entity of the latest release (of SINST1, SMAXN or
+    SMAXN-1, when that release created two), or the one `keepers` names, keeps its
     registry entry (entity id and customizations), nothing else holds the
     measurement's v3 unique id, and the other entities of that measurement are left
-    as they were."""
+    as they were. The v3 ids are those of the install's meter, or of the meter whose
+    `serial_number` is given."""
     registry = er.async_get(hass)
     after = {
         e.id: e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
+    if serial_number is None:
+        serial_number = install.serial_number
     problems: list[str] = []
     for group in groups_of(install):
-        uid = v3_unique_id(install.serial_number, group.measurement)
+        uid = v3_unique_id(serial_number, group.measurement)
         holders = [e for e in after.values() if e.unique_id == uid]
         expected = group.winners if keepers is None else [keepers[group.measurement]]
         winners = {before[w].id: w for w in expected}
@@ -873,6 +878,56 @@ async def test_migration_keeps_history_of_entities_v3_still_provides(
 
     assert_migrated(entry, install, expected_device)
     assert_history_kept(hass, entry, install, before)
+
+
+# Installs whose last release created both entities of a measurement: v3.0.0-beta4
+# on a type-67 meter created those of SINSTS and SINST1, SMAXSN and SMAXN, and
+# SMAXSN-1 and SMAXN-1.
+SAME_RELEASE_TIE_INSTALLS = [
+    install
+    for install in HISTORY_INSTALLS + HISTORY_VARIANTS
+    if any(
+        len(
+            [
+                m
+                for m in group.members
+                if m.last_release == max(x.last_release for x in group.members)
+            ]
+        )
+        > 1
+        for group in groups_of(install)
+    )
+]
+
+
+@pytest.mark.parametrize("answering_type", ("61", "68"))
+@pytest.mark.parametrize("install", SAME_RELEASE_TIE_INSTALLS, ids=ids)
+async def test_same_release_tie_goes_to_the_pilot_tags_whatever_meter_answers(
+    hass: HomeAssistant, world: FakeSerialWorld, install: Install, answering_type: str
+):
+    """When one release created both entities of a measurement, the entity of SINST1,
+    SMAXN or SMAXN-1 keeps the history, and the other is left unchanged, also when the
+    meter that answers at migration is not of the type the releases saw."""
+    answering = dataclasses.replace(
+        install,
+        type_code=answering_type,
+        serial=None
+        if install.serial is None
+        else install.serial[:4] + answering_type + install.serial[6:],
+    )
+    entry, before, expected_device = await make_install(
+        hass, world, install, readable=False
+    )
+    make_readable(world, answering, expected_device)
+
+    with recorded_claims() as claimed:
+        await setup_entry(hass, entry)
+
+    assert_migrated(entry, answering, expected_device)
+    assert_history_kept(
+        hass, entry, install, before, serial_number=answering.serial_number
+    )
+    assert_unclaimed_entries_unchanged(hass, entry, install, before, claimed)
 
 
 # Meter not readable during migration

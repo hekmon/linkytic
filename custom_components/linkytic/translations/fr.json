@@ -294,7 +294,8 @@
           "index_6": "Index 6",
           "index_7": "Index 7",
           "index_8": "Index 8",
-          "index_9": "Index 9"
+          "index_9": "Index 9",
+          "index_10": "Index 10"
         }
       },
       "status_tarif_distributor": {
@@ -311,8 +312,7 @@
         "state": {
           "deactivated": "Désactivée",
           "activated_not_securized": "Activée sans sécurité",
-          "activated_securized": "Activée avec sécurité",
-          "unknown": "Valeur non valide"
+          "activated_securized": "Activée avec sécurité"
         }
       },
       "status_cpl": {
@@ -320,8 +320,7 @@
         "state": {
           "new_unlock": "Nouveau, déverrouillé",
           "new_lock": "Nouveau, verrouillé",
-          "registered": "Enregistré",
-          "unknown": "Valeur non valide"
+          "registered": "Enregistré"
         }
       },
       "status_tempo_color_today": {
@@ -330,7 +329,7 @@
           "no_data": "Pas d'annonce",
           "blue": "Bleu",
           "white": "Blanc",
-          "rouge": "Rouge"
+          "red": "Rouge"
         }
       },
       "status_tempo_color_tomorrow": {
@@ -339,7 +338,7 @@
           "no_data": "Pas d'annonce",
           "blue": "Bleu",
           "white": "Blanc",
-          "rouge": "Rouge"
+          "red": "Rouge"
         }
       },
       "status_mobile_peak_notice": {
@@ -434,9 +433,6 @@
       },
       "power_injected_load_curve_n-1": {
         "name": "Point n-1 de la courbe de charge active injectée"
-      },
-      "serial_link": {
-        "name": "Connectivité du lien série"
       }
     },
     "binary_sensor": {
@@ -498,6 +494,9 @@
           "on": "Désynchronisé",
           "off": "Synchronisé"
         }
+      },
+      "serial_link": {
+        "name": "Connectivité du lien série"
       }
     }
   }

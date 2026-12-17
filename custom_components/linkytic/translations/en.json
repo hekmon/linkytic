@@ -294,7 +294,8 @@
           "index_6": "Index 6",
           "index_7": "Index 7",
           "index_8": "Index 8",
-          "index_9": "Index 9"
+          "index_9": "Index 9",
+          "index_10": "Index 10"
         }
       },
       "status_tarif_distributor": {
@@ -311,8 +312,7 @@
         "state": {
           "deactivated": "Deactivated",
           "activated_not_securized": "Activated without security",
-          "activated_securized": "Activated with security",
-          "unknown": "Value error"
+          "activated_securized": "Activated with security"
         }
       },
       "status_cpl": {
@@ -320,8 +320,7 @@
         "state": {
           "new_unlock": "New, Unlock",
           "new_lock": "New, Lock",
-          "registered": "Registered",
-          "unknown": "Value error"
+          "registered": "Registered"
         }
       },
       "status_tempo_color_today": {
@@ -330,7 +329,7 @@
           "no_data": "No color",
           "blue": "Blue",
           "white": "White",
-          "rouge": "Red"
+          "red": "Red"
         }
       },
       "status_tempo_color_tomorrow": {
@@ -339,7 +338,7 @@
           "no_data": "No color",
           "blue": "Blue",
           "white": "White",
-          "rouge": "Red"
+          "red": "Red"
         }
       },
       "status_mobile_peak_notice": {
@@ -434,9 +433,6 @@
       },
       "power_injected_load_curve_n-1": {
         "name": "Injected power load curve point n-1"
-      },
-      "serial_link": {
-        "name": "Serial link connectivity"
       }
     },
     "binary_sensor": {
@@ -498,6 +494,9 @@
           "on": "Unsync",
           "off": "Sync"
         }
+      },
+      "serial_link": {
+        "name": "Serial link connectivity"
       }
     }
   }

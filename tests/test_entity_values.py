@@ -158,6 +158,8 @@ async def test_numeric_and_text_entities_show_the_value_of_their_tag(
         ("0", "0"),
         ("00000", "0"),
         ("999999999", "999999999"),
+        # More characters than int() takes, but only two digits once the zeros go.
+        ("0" * 4300 + "12", "12"),
     ],
 )
 async def test_numeric_entity_shows_the_integer_without_its_leading_zeros(
@@ -355,6 +357,46 @@ async def test_numeric_entities_become_unknown_and_log_once_on_a_bad_number(
     assert [r.levelno for r in records(caplog, logging.INFO)] == [
         logging.WARNING
     ] * len(numeric)
+
+
+@pytest.mark.parametrize(
+    ("mode", "tag", "longest", "shown", "too_long"),
+    [
+        (TICMODE_HISTORIC, "BASE", "9" * 255, "9" * 255, "1" + "0" * 255),
+        # PREF is given in kVA and shown in VA, with three more digits.
+        (TICMODE_STANDARD, "PREF", "9" * 252, "9" * 252 + "000", "1" + "0" * 252),
+    ],
+    ids=["BASE", "PREF"],
+)
+async def test_a_number_is_unknown_beyond_255_digits_after_its_conversion(
+    hass: HomeAssistant,
+    world: FakeSerialWorld,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    tag: str,
+    longest: str,
+    shown: str,
+    too_long: str,
+):
+    """Home Assistant keeps no state longer than 255 characters. A number of 255
+    digits once converted is shown; one of 256 makes the entity unknown, with one
+    warning carrying the value, and Home Assistant logs no error of its own."""
+    entry = await setup_entry(hass, world, mode=mode)
+    assert entry
+    caplog.set_level(logging.INFO)
+
+    await feed(hass, world, mode, [(tag, longest)])
+    assert state(hass, "sensor", tag.lower()).state == shown
+    caplog.clear()
+
+    await feed(hass, world, mode, [(tag, too_long)])
+    await feed(hass, world, mode, [(tag, too_long)])
+
+    assert state(hass, "sensor", tag.lower()).state == "unknown"
+    warnings = records(caplog, logging.INFO)
+    assert [r.levelno for r in warnings] == [logging.WARNING]
+    assert repr(too_long) in warnings[0].getMessage()
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 async def test_a_changing_bad_value_logs_one_warning_until_a_value_shows(

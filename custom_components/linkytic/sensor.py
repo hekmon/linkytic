@@ -814,15 +814,19 @@ class RegularIntSensor(LinkyTICSensor[int]):
         number: int | None = None
         if _DIGITS.fullmatch(raw):
             try:
-                number = int(raw)
+                # int() counts leading zeros against its limit of 4300 digits,
+                # but they are not digits of the number.
+                number = int(raw.lstrip("0") or "0")
                 if conversion is not None:
                     number = conversion(number)
-                # Home Assistant turns a number into a float to check it, and
-                # raises when it is too large for one. No meter sends such a
-                # number (the longest field has 9 digits), and it cannot be shown.
-                float(number)
-            except (ValueError, OverflowError):
-                # int() itself refuses a very long string of digits.
+            except ValueError:
+                # int() refuses more than 4300 digits, which is too long anyway.
+                number = None
+            # Home Assistant keeps no state longer than 255 characters: it would
+            # show unknown and log an error of its own. 10**255 is the smallest
+            # number of 256 digits. No meter sends such a number (the longest
+            # field has 9 digits).
+            if number is not None and number >= 10**255:
                 number = None
         if number is None:
             self._last_value = None

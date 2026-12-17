@@ -799,6 +799,8 @@ class DateSensor(LinkyTICStringSensor):
 class RegularIntSensor(LinkyTICSensor[int]):
     """Common class for int sensors."""
 
+    _removed = False
+
     @callback
     def update(self) -> None:
         """Update the value of the sensor from the thread object memory cache."""
@@ -837,8 +839,19 @@ class RegularIntSensor(LinkyTICSensor[int]):
             for tag in (self._tag, *(description.fallback_tags or ())):
                 self._meter.register_update_callback(tag, self.update_notification)
 
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop answering the meter: it cannot be told to forget our callbacks."""
+        self._removed = True
+        await super().async_will_remove_from_hass()
+
     def update_notification(self, realtime_option: bool) -> None:
         """Receive a notification from the serial reader when our tag has been read on the wire."""
+        # The meter keeps the callbacks it was given and has no way to drop them. An
+        # entity removed while the entry stays loaded (one the user disables, which
+        # reloads the entry only later) must not be written: Home Assistant logs a
+        # warning that names this integration as buggy.
+        if self._removed:
+            return
         # Realtime off
         if not realtime_option:
             _LOGGER.debug(

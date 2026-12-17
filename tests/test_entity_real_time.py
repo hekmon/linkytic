@@ -12,6 +12,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_STATE_CHANGED, EVENT_STATE_REPORTED
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.linkytic.const import (
     OPTIONS_REALTIME,
@@ -306,3 +307,29 @@ async def test_a_notification_with_the_option_off_writes_nothing(
     await hass.async_block_till_done()
 
     assert not recorder.anything_written()
+
+
+async def test_a_removed_entity_is_not_written_by_later_notifications(
+    hass: HomeAssistant, world: FakeSerialWorld, caplog: pytest.LogCaptureFixture
+):
+    """An entity the user disables while the entry stays loaded gets no state
+    written, and Home Assistant logs no warning about updates to it."""
+    entry = await setup(hass, world, "hist-single", real_time=True)
+    removed = entity_id(hass, "sensor", "papp")
+    er.async_get(hass).async_update_entity(
+        removed, disabled_by=er.RegistryEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(removed) is None
+    recorder = Recorder(hass)
+    caplog.clear()
+
+    receive(world, TICMODE_HISTORIC, frame_of(["PAPP", "IINST"], "00033"))
+    await hass.async_block_till_done()
+
+    assert recorder.written(hass, ["IINST"]) == {"IINST"}
+    assert hass.states.get(removed) is None
+    assert [
+        r.getMessage() for r in caplog.records if "disabled" in r.getMessage()
+    ] == []

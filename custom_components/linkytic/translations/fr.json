@@ -12,8 +12,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Erreur de connection (vérifiez les logs)",
-      "cannot_read": "La connection série a été ouverte avec succès mais une erreur est survenue pendant la lecture (vérifiez les logs)",
+      "cannot_connect": "Erreur de connexion (vérifiez les logs)",
+      "cannot_read": "La connexion série a été ouverte avec succès mais une erreur est survenue pendant la lecture (vérifiez les logs)",
       "unknown": "Erreur inattendue"
     },
     "abort": {
@@ -25,7 +25,7 @@
     "step": {
       "init": {
         "title": "Linky TIC - Options",
-        "description": "Le mode temps réel poussera Home Assistant à mettre à jour certaines valeurs aussi tôt qu'elle seront lu sur le port série plutôt que de les stocker en mémoire puis d'attendre qu'Home Assistant viennent les récupérer: cela consommera plus de CPU et occupera plus d'espace disque !",
+        "description": "Le mode temps réel poussera Home Assistant à mettre à jour certaines valeurs aussitôt qu'elles seront lues sur le port série plutôt que de les stocker en mémoire puis d'attendre que Home Assistant vienne les récupérer : cela consommera plus de CPU et occupera plus d'espace disque !",
         "data": {
           "real_time": "Mode temps réel pour les capteurs compatibles \u26a0\ufe0f"
         }

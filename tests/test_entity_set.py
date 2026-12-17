@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 from homeassistant.core import HomeAssistant
 
-from custom_components.linkytic import binary_sensor, sensor
 from custom_components.linkytic.const import TICMODE_HISTORIC, TICMODE_STANDARD
 
 from .entity_setup import (
+    build_entities,
     setup_entry,
     unique_id,
     unique_id_suffixes,
@@ -103,13 +103,7 @@ async def test_unique_ids_are_distinct_and_follow_the_formulas(
     entry = await setup_entry(
         hass, world, mode=mode, three_phase=three_phase, producer=producer
     )
-    built: list = []
-
-    def collect(entities, update_before_add=False):
-        built.extend(entities)
-
-    await sensor.async_setup_entry(hass, entry, collect)
-    await binary_sensor.async_setup_entry(hass, entry, collect)
+    built = await build_entities(hass, entry)
 
     ids = [entity.unique_id for entity in built]
     assert len(ids) == len(set(ids))

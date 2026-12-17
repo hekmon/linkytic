@@ -14,9 +14,11 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import Entity
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
+from custom_components.linkytic import binary_sensor, sensor
 from custom_components.linkytic.const import (
     DOMAIN,
     MODE_HISTORIC_FIELD_SEPARATOR,
@@ -122,6 +124,24 @@ def state(hass: HomeAssistant, platform: str, suffix: str) -> State:
 
 def meter(entry: MockConfigEntry) -> LinkyMeter:
     return entry.runtime_data
+
+
+async def build_entities(hass: HomeAssistant, entry: MockConfigEntry) -> list[Entity]:
+    """The entities the entry's platforms build, as the platforms would add them."""
+    built: list[Entity] = []
+
+    def collect(entities: Iterable[Entity], update_before_add: bool = False) -> None:
+        built.extend(entities)
+
+    await sensor.async_setup_entry(hass, entry, collect)
+    await binary_sensor.async_setup_entry(hass, entry, collect)
+    return built
+
+
+def suffix_of(entity: Entity) -> str:
+    """The suffix of the entity's unique id ("" for the bare serial number)."""
+    assert entity.unique_id is not None
+    return entity.unique_id.removeprefix(SERIAL_NUMBER).removeprefix("_")
 
 
 def unique_id_suffixes(hass: HomeAssistant, entry: MockConfigEntry) -> list[str]:

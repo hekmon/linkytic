@@ -117,6 +117,7 @@ class ReactiveEnergySensorConfig(LinkyTicSensorConfig):
     native_unit_of_measurement: str | None = (
         UnitOfReactiveEnergy.VOLT_AMPERE_REACTIVE_HOUR
     )
+    state_class: SensorStateClass | None = SensorStateClass.TOTAL_INCREASING
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,6 +136,7 @@ class LinkyTicLinkQualitySensorConfig(LinkyTicSensorConfig):
     translation_key: str | None = "link_quality"
     entity_category: EntityCategory | None = EntityCategory.DIAGNOSTIC
     native_unit_of_measurement: str | None = "%"
+    state_class: SensorStateClass | None = SensorStateClass.MEASUREMENT
 
 
 REGISTRY: dict[type[LinkyTicSensorConfig], type[LinkyTICSensor]] = {}
@@ -229,10 +231,12 @@ SENSORS_HISTORIC_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="HHPHC",
         translation_key="peak_hour_schedule",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="MOTDETAT",
         translation_key="meter_state",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
 
@@ -296,14 +300,17 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="VTIC",
         translation_key="tic_version",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     DateSensorConfig(
         key="DATE",
         translation_key="datetime",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),  # Useful in any way?
     LinkyTicSensorConfig(
         key="NGTF",
         translation_key="tarif_name",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="LTARF",
@@ -383,7 +390,6 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     VoltageSensorConfig(
         key="UMOY1",
         translation_key="mean_voltage_ph1",
-        state_class=SensorStateClass.MEASUREMENT,
         register_callback=True,
     ),
     #  DPM1, DPM2, DPM3
@@ -405,18 +411,22 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="MSG1",
         translation_key="short_msg",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="MSG2",
         translation_key="ultra_short_msg",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="PRM",
         translation_key="delivery_point",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="RELAIS",
         translation_key="relays",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="NTARF",
@@ -425,23 +435,28 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="NJOURF",
         translation_key="calendar_index_today",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="NJOURF+1",
         translation_key="calendar_index_tomorrow",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="PJOURF+1",
         translation_key="calendar_profile_tomorrow",
+        entity_category=EntityCategory.DIAGNOSTIC,
         conversion=(lambda x: str(x).replace("NONUTILE", "").strip()),
     ),
     LinkyTicSensorConfig(
         key="PPOINTE",
         translation_key="next_peak_dat_profile",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="STGE",
         translation_key="status_register",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),  # Duplicate? All fields are exposed as sensors or binary sensors
     StatusRegisterSensorConfig(
         translation_key="status_trip_device",
@@ -450,18 +465,22 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     StatusRegisterSensorConfig(
         translation_key="status_tarif_provider",
         status_field=StatusRegister.PROVIDER_INDEX,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_tarif_distributor",
         status_field=StatusRegister.DISTRIBUTOR_INDEX,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_euridis",
         status_field=StatusRegister.EURIDIS,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_cpl",
         status_field=StatusRegister.CPL_STATUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_tempo_color_today",
@@ -516,7 +535,6 @@ SENSORS_STANDARD_THREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         ApparentPowerSensorConfig(
             key=f"SMAXSN{phase}",
             translation_key=f"apparent_power_max_n_ph{phase}",
-            state_class=SensorStateClass.MEASUREMENT,
             register_callback=True,
         )
         for phase in (1, 2, 3)
@@ -526,7 +544,6 @@ SENSORS_STANDARD_THREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         ApparentPowerSensorConfig(
             key=f"SMAXSN{phase}-1",
             translation_key=f"apparent_power_max_n-1_ph{phase}",
-            state_class=SensorStateClass.MEASUREMENT,
             register_callback=True,
         )
         for phase in (1, 2, 3)
@@ -536,7 +553,6 @@ SENSORS_STANDARD_THREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         VoltageSensorConfig(
             key=f"UMOY{phase}",
             translation_key=f"mean_voltage_ph{phase}",
-            state_class=SensorStateClass.MEASUREMENT,
             register_callback=True,
         )
         for phase in (2, 3)
@@ -723,8 +739,6 @@ class ADSSensor(LinkyTICSensor[str]):
 @match(LinkyTicSensorConfig)
 class LinkyTICStringSensor(LinkyTICSensor[str]):
     """Common class for text sensor."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @callback
     def update(self) -> None:

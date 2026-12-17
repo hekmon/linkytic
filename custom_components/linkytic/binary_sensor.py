@@ -30,7 +30,6 @@ class StatusRegisterBinarySensorDescription(BinarySensorEntityDescription):
     """Binary sensor entity description for status register fields."""
 
     key: str = "STGE"
-    entity_category: EntityCategory | None = EntityCategory.DIAGNOSTIC
     field: StatusRegister
     inverted: bool = False
 
@@ -43,6 +42,7 @@ STATUS_REGISTER_SENSORS: tuple[StatusRegisterBinarySensorDescription, ...] = (
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_terminal_cover",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.TERMINAL_COVER,
         device_class=BinarySensorDeviceClass.OPENING,
     ),
@@ -58,6 +58,7 @@ STATUS_REGISTER_SENSORS: tuple[StatusRegisterBinarySensorDescription, ...] = (
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_producer",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.PRODUCER,
     ),
     StatusRegisterBinarySensorDescription(
@@ -66,15 +67,18 @@ STATUS_REGISTER_SENSORS: tuple[StatusRegisterBinarySensorDescription, ...] = (
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_rtc_sync",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.RTC_DEGRADED,
         device_class=BinarySensorDeviceClass.LOCK,
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_mode_tic",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.TIC_STD,
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_cpl_sync",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.CPL_SYNC,
         device_class=BinarySensorDeviceClass.LOCK,
         inverted=True,

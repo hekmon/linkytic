@@ -29,10 +29,13 @@ class LinkyTICEntity(Entity):
     _attr_should_poll = True
     _attr_has_entity_name = True
     _tag: str
+    # Whether the last value the meter sent could not be shown, and was reported.
+    _unrepresentable: bool
 
     def __init__(self, reader: LinkyMeter):
         """Init Linkytic entity."""
         self._meter = reader
+        self._unrepresentable = False
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -61,3 +64,30 @@ class LinkyTICEntity(Entity):
         )
         self._attr_available = bool(value or timestamp)
         return value, timestamp
+
+    def _report_unrepresentable(self, raw: str) -> None:
+        """Log a value the entity cannot show, once until it shows a value again.
+
+        The meter sends every frame again and again, so a value that stays
+        wrong must not fill the log: only the first one is reported.
+        """
+        if self._unrepresentable:
+            return
+        self._unrepresentable = True
+        _LOGGER.warning(
+            "%s: %s received the value %r, which it cannot show: its state is unknown",
+            self._meter.name,
+            self.translation_key,
+            raw,
+        )
+
+    def _report_representable(self) -> None:
+        """Log that the entity shows a value again after an unrepresentable one."""
+        if not self._unrepresentable:
+            return
+        self._unrepresentable = False
+        _LOGGER.info(
+            "%s: %s received a value it can show again",
+            self._meter.name,
+            self.translation_key,
+        )

@@ -1,7 +1,11 @@
 """Definition of status register fields and handlers."""
 
+import re
 from enum import Enum
 from typing import NamedTuple
+
+# The register is sent as 8 ASCII characters, "0" to "9" and "A" to "F".
+_REGISTER = re.compile(r"[0-9A-Fa-f]{8}")
 
 
 class StatusRegisterField(NamedTuple):
@@ -16,16 +20,26 @@ class StatusRegisterField(NamedTuple):
     options: dict[int, str] | None = None
 
     def get_status(self, register: str) -> str | bool:
-        try:
-            int_register = int(register, base=16)
-        except TypeError:
-            return False
-        val = (int_register >> self.lsb) & ((1 << self.len) - 1)
+        """Return the field's state, a bool or the name of one of its options.
+
+        Raise ValueError if the register is not exactly 8 hexadecimal digits, or if
+        the field holds a value the specification does not define.
+        """
+        if not isinstance(register, str) or not _REGISTER.fullmatch(register):
+            raise ValueError(
+                f"Not a status register of 8 hexadecimal digits: {register!r}"
+            )
+        val = (int(register, base=16) >> self.lsb) & ((1 << self.len) - 1)
 
         if self.options is None:
             return bool(val)
 
-        return self.options[val]  # Let IndexError propagate if val is unknown.
+        try:
+            return self.options[val]
+        except KeyError:
+            raise ValueError(
+                f"Undefined value {val} for the status register field at bit {self.lsb}"
+            ) from None
 
 
 trip_unit = {
@@ -38,12 +52,15 @@ trip_unit = {
     6: "overheat_below_imax",
 }
 
-current_index = {i: f"index_{i+1}" for i in range(0, 10)}
+# The provider contract has up to 10 tariff indexes, the distributor contract 4.
+current_index = {i: f"index_{i + 1}" for i in range(0, 10)}
+distributor_index = {i: f"index_{i + 1}" for i in range(0, 4)}
 
+# The specification defines three of the four values of the Euridis and CPL fields
+# (binary 00, 01 and 11 for Euridis, 00, 01 and 10 for the CPL status).
 euridis_status = {
     0: "deactivated",
     1: "activated_not_securized",
-    2: "unknown",
     3: "activated_securized",
 }
 
@@ -51,7 +68,6 @@ cpl_status = {
     0: "new_unlock",
     1: "new_lock",
     2: "registered",
-    3: "unknown",
 }
 
 tempo_color = {
@@ -83,7 +99,7 @@ class StatusRegister(Enum):
     PRODUCER = StatusRegisterField(8)
     INJECTING = StatusRegisterField(9)
     PROVIDER_INDEX = StatusRegisterField(10, 4, current_index)
-    DISTRIBUTOR_INDEX = StatusRegisterField(14, 2, current_index)
+    DISTRIBUTOR_INDEX = StatusRegisterField(14, 2, distributor_index)
     RTC_DEGRADED = StatusRegisterField(16)
     TIC_STD = StatusRegisterField(17)
     # bit 18 is reserved

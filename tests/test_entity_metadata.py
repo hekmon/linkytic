@@ -17,8 +17,10 @@ from homeassistant.core import HomeAssistant
 
 from .entity_setup import (
     build_entities,
+    is_numeric,
     poll,
     receive,
+    sample_tags,
     setup_entry,
     state,
     suffix_of,
@@ -86,12 +88,6 @@ DIAGNOSTIC = (
     "relais,provider_index,distributor_index,euridis,cpl_status,cpl_sync,"
     "rtc_degraded,tic_std,terminal_cover,producer"
 ).split(",")
-
-
-def is_numeric(entity) -> bool:
-    return isinstance(entity, SensorEntity) and (
-        entity.native_unit_of_measurement is not None or entity.state_class is not None
-    )
 
 
 def tag_of(entity) -> str:
@@ -214,26 +210,12 @@ async def test_home_assistant_logs_no_warning_about_the_metadata_of_a_shown_valu
     entry = await setup_entry(
         hass, world, mode=mode, three_phase=three_phase, producer=producer
     )
-    tags = []
     built = await build_entities(hass, entry)
-    for entity in built:
-        if is_numeric(entity):
-            if tag_of(entity):
-                tags.append((tag_of(entity), "12"))
-        elif tag_of(entity) == "STGE":
-            tags.append(("STGE", "013AC501"))
-        elif tag_of(entity) == "DATE":
-            tags.append(("DATE", "", "E230107120000"))
-        elif isinstance(entity, SensorEntity) and tag_of(entity) not in (
-            "",
-            "ADCO",
-            "ADSC",
-        ):
-            tags.append((tag_of(entity), "text"))
+    tags = sample_tags(built)
     caplog.clear()
     caplog.set_level(logging.WARNING)
 
-    receive(world, mode, dict.fromkeys(tags).keys())
+    receive(world, mode, tags)
     await poll(hass)
 
     warnings = [

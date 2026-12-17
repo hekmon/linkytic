@@ -8,15 +8,15 @@ protocol's data_received. Behaviour with real meters is not covered.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import timedelta
 from typing import Any
 
+from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
-from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from homeassistant.helpers.entity_component import async_update_entity
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.linkytic import binary_sensor, sensor
 from custom_components.linkytic.const import (
@@ -100,8 +100,14 @@ def receive(world: FakeSerialWorld, mode: str, tags: Iterable[Tag]) -> None:
 
 
 async def poll(hass: HomeAssistant) -> None:
-    """Let Home Assistant poll every polled entity once."""
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=2))
+    """Update every entity of the integration once, as Home Assistant's polling does.
+
+    Home Assistant polls from a background task that tests cannot wait for, so the
+    entities are updated one by one instead, each awaited.
+    """
+    for entry in list(er.async_get(hass).entities.values()):
+        if entry.platform == DOMAIN:
+            await async_update_entity(hass, entry.entity_id)
     await hass.async_block_till_done()
 
 
@@ -151,3 +157,36 @@ def unique_id_suffixes(hass: HomeAssistant, entry: MockConfigEntry) -> list[str]
         reg.unique_id.removeprefix(prefix) if reg.unique_id != SERIAL_NUMBER else ""
         for reg in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
     )
+
+
+def tags_read(entity: Entity) -> tuple[str, ...]:
+    """The tags the entity reads from the meter: its own, then its fallbacks."""
+    key = entity.entity_description.key
+    if key in ("", "serial_link"):  # the link quality and the serial link
+        return ()
+    return (key, *(getattr(entity.entity_description, "fallback_tags", None) or ()))
+
+
+def is_numeric(entity: Entity) -> bool:
+    """Whether the entity has a unit or a state class."""
+    return isinstance(entity, SensorEntity) and (
+        entity.native_unit_of_measurement is not None or entity.state_class is not None
+    )
+
+
+def sample_tags(entities: Iterable[Entity]) -> list[Tag]:
+    """A valid value for every tag the entities read, but the serial number's."""
+    tags: dict[str, Tag] = {}
+    for entity in entities:
+        for tag in tags_read(entity)[:1]:
+            if tag in ("ADCO", "ADSC"):
+                continue
+            if is_numeric(entity):
+                tags[tag] = (tag, "00012")
+            elif tag == "STGE":
+                tags[tag] = (tag, "013AC501")
+            elif tag == "DATE":
+                tags[tag] = (tag, "", "E230107120530")
+            else:
+                tags[tag] = (tag, "text")
+    return list(tags.values())

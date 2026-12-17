@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
+import re
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Generic, TypeVar, cast
@@ -41,6 +41,8 @@ from .serial_reader import LinkyMeter
 from .status_register import StatusRegister
 
 _LOGGER = logging.getLogger(__name__)
+
+_DIGITS = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -446,7 +448,7 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
         key="PJOURF+1",
         translation_key="calendar_profile_tomorrow",
         entity_category=EntityCategory.DIAGNOSTIC,
-        conversion=(lambda x: str(x).replace("NONUTILE", "").strip()),
+        conversion=(lambda x: str(x).replace("NONUTILE", "")),
     ),
     LinkyTicSensorConfig(
         key="PPOINTE",
@@ -733,7 +735,7 @@ class ADSSensor(LinkyTICSensor[str]):
             "matricule de l'appareil": did[DID_REGNUMBER] or "Inconnu",
         }
         # Save value
-        self._last_value = value
+        self._last_value = " ".join(value.split())
 
 
 @match(LinkyTicSensorConfig)
@@ -745,19 +747,16 @@ class LinkyTICStringSensor(LinkyTICSensor[str]):
         """Update the value of the sensor from the thread object memory cache."""
         # Get last seen value from controller
         value, _ = self._update()
-        if not value:
+        if not self._attr_available:
             return
 
+        text = value or ""
         conversion = self.entity_description.conversion
-
         if conversion is not None:
-            try:
-                self._last_value = conversion(value)
-            except TypeError as e:
-                _LOGGER.debug("Couldn't convert value %s: %s", value, e)
-                self._last_value = value
-        else:
-            self._last_value = " ".join(value.split())
+            text = conversion(text)
+        # Runs of whitespace are one space, so the text is the same whatever the
+        # meter's padding is. This also trims it.
+        self._last_value = " ".join(text.split())
 
 
 # FIXME: Do we really need a date sensor ?
@@ -769,16 +768,20 @@ class DateSensor(LinkyTICStringSensor):
     def update(self) -> None:
         """Update the value of the sensor from the thread object memory cache."""
         _, timestamp = self._update()
+        if not self._attr_available:
+            return
         if not timestamp:
+            # The date is in the horodate: without it there is nothing to show.
+            self._last_value = None
             return
         raw = timestamp
 
-        with contextlib.suppress(IndexError):
-            self._last_value = (
-                f"{raw[5:7]}/{raw[3:5]}/{raw[1:3]} "
-                f"{raw[7:9]}:{raw[9:11]} "
-                f"({'Eté' if raw[0] == 'E' else 'Hiver'})"
-            )
+        # The horodate is the season, then YYMMDD and hhmmss. The season is
+        # a lower case letter when the meter's clock is degraded.
+        season = {"E": " (Eté)", "H": " (Hiver)"}.get(raw[0].upper(), "")
+        self._last_value = (
+            f"{raw[5:7]}/{raw[3:5]}/{raw[1:3]} {raw[7:9]}:{raw[9:11]}{season}"
+        )
 
 
 @match(
@@ -796,23 +799,31 @@ class RegularIntSensor(LinkyTICSensor[int]):
     def update(self) -> None:
         """Update the value of the sensor from the thread object memory cache."""
         value, _ = self._update()
-        if not value:
+        if not self._attr_available:
             return
-        try:
-            value_int = int(value)
-        except ValueError:
-            return
-
+        # Only ASCII digits are a number: int() also takes signs, spaces,
+        # underscores and the digits of other scripts.
+        raw = value or ""
         conversion = self.entity_description.conversion
-
-        if conversion is not None:
+        number: int | None = None
+        if _DIGITS.fullmatch(raw):
             try:
-                self._last_value = conversion(value_int)
-            except TypeError as e:
-                _LOGGER.debug("Couldn't convert value %s: %s", value_int, e)
-                self._last_value = value_int
-        else:
-            self._last_value = value_int
+                number = int(raw)
+                if conversion is not None:
+                    number = conversion(number)
+                # Home Assistant turns a number into a float to check it, and
+                # raises when it is too large for one. No meter sends such a
+                # number (the longest field has 9 digits), and it cannot be shown.
+                float(number)
+            except (ValueError, OverflowError):
+                # int() itself refuses a very long string of digits.
+                number = None
+        if number is None:
+            self._last_value = None
+            self._report_unrepresentable(raw)
+            return
+        self._report_representable()
+        self._last_value = number
 
     def update_notification(self, realtime_option: bool) -> None:
         """Receive a notification from the serial reader when our tag has been read on the wire."""
@@ -867,11 +878,17 @@ class LinkyTICStatusRegisterSensor(LinkyTICStringSensor):
         # Get last seen value from controller
         value, _ = self._update()
 
-        if not value:
+        if not self._attr_available:
             return
 
-        with contextlib.suppress(IndexError):
-            self._last_value = cast(str, self._field.value.get_status(value))
+        raw = value or ""
+        try:
+            self._last_value = cast(str, self._field.value.get_status(raw))
+        except ValueError:
+            self._last_value = None
+            self._report_unrepresentable(raw)
+        else:
+            self._report_representable()
 
 
 @match(LinkyTicLinkQualitySensorConfig)

@@ -318,8 +318,8 @@
       "status_cpl": {
         "name": "Statut CPL",
         "state": {
-          "new_unlock": "Nouveau, dévérouillé",
-          "new_lock": "Nouveau, vérouillé",
+          "new_unlock": "Nouveau, déverrouillé",
+          "new_lock": "Nouveau, verrouillé",
           "registered": "Enregistré",
           "unknown": "Valeur non valide"
         }

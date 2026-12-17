@@ -35,13 +35,13 @@
   "entity": {
     "sensor": {
       "serial_number": {
-        "name": "Identifer"
+        "name": "Identifier"
       },
       "link_quality": {
         "name": "Link Quality Indicator"
       },
       "tarif_option": {
-        "name": "Tarif Option"
+        "name": "Tariff Option"
       },
       "subcription_current": {
         "name": "Subscribed Current"
@@ -116,13 +116,13 @@
         "name": "L3 instantaneous current"
       },
       "overcurrent_warning_ph1": {
-        "name": "L1 overloead warning"
+        "name": "L1 overload warning"
       },
       "overcurrent_warning_ph2": {
-        "name": "L2 overloead warning"
+        "name": "L2 overload warning"
       },
       "overcurrent_warning_ph3": {
-        "name": "L3 overloead warning"
+        "name": "L3 overload warning"
       },
       "max_current_ph1": {
         "name": "L1 maximum current"

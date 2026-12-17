@@ -247,11 +247,13 @@ SENSORS_HISTORIC_SINGLEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         key="IINST",
         translation_key="inst_current",
         state_class=SensorStateClass.MEASUREMENT,
+        register_callback=True,
     ),
     ElectricalCurrentSensorConfig(
         key="ADPS",
         translation_key="overcurrent_warning",
         state_class=SensorStateClass.MEASUREMENT,
+        register_callback=True,
     ),
     ElectricalCurrentSensorConfig(
         key="IMAX",
@@ -266,6 +268,7 @@ SENSORS_HISTORIC_TREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
             key=f"IINST{phase}",
             translation_key=f"inst_current_ph{phase}",
             state_class=SensorStateClass.MEASUREMENT,
+            register_callback=True,
         )
         for phase in (1, 2, 3)
     ),
@@ -275,6 +278,7 @@ SENSORS_HISTORIC_TREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
             key=f"ADIR{phase}",
             translation_key=f"overcurrent_warning_ph{phase}",
             state_class=SensorStateClass.MEASUREMENT,
+            register_callback=True,
         )
         for phase in (1, 2, 3)
     ),
@@ -824,6 +828,14 @@ class RegularIntSensor(LinkyTICSensor[int]):
             return
         self._report_representable()
         self._last_value = number
+
+    async def async_added_to_hass(self) -> None:
+        """Ask the meter to tell us when it reads one of our tags."""
+        await super().async_added_to_hass()
+        description = self.entity_description
+        if description.register_callback:
+            for tag in (self._tag, *(description.fallback_tags or ())):
+                self._meter.register_update_callback(tag, self.update_notification)
 
     def update_notification(self, realtime_option: bool) -> None:
         """Receive a notification from the serial reader when our tag has been read on the wire."""

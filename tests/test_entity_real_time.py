@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ from custom_components.linkytic.serial_reader import LinkyMeter
 
 from .entity_setup import (
     entity_id,
+    let_home_assistant_poll,
     receive,
     setup_entry,
 )
@@ -333,3 +335,99 @@ async def test_a_removed_entity_is_not_written_by_later_notifications(
     assert [
         r.getMessage() for r in caplog.records if "disabled" in r.getMessage()
     ] == []
+
+
+async def test_an_entity_disabled_before_the_update_a_frame_asked_for_is_not_written(
+    hass: HomeAssistant, world: FakeSerialWorld, caplog: pytest.LogCaptureFixture
+):
+    """The frame is handled, which asks for an update of PAPP, then the user
+    disables PAPP before that update starts: PAPP is not written, and Home Assistant
+    logs no warning about it."""
+    entry = await setup(hass, world, "hist-single", real_time=True)
+    removed = entity_id(hass, "sensor", "papp")
+    recorder = Recorder(hass)
+    caplog.clear()
+
+    # Nothing yields to the event loop between the two, so the update starts after
+    # the removal, which is over when the registry update returns.
+    receive(world, TICMODE_HISTORIC, frame_of(["PAPP", "IINST"], "00033"))
+    er.async_get(hass).async_update_entity(
+        removed, disabled_by=er.RegistryEntryDisabler.USER
+    )
+    assert hass.states.get(removed) is None
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert recorder.written(hass, ["IINST"]) == {"IINST"}
+    assert hass.states.get(removed) is None
+    assert [
+        r.getMessage() for r in caplog.records if "disabled" in r.getMessage()
+    ] == []
+
+
+async def test_an_entity_disabled_while_the_update_a_frame_asked_for_runs_is_not_written(
+    hass: HomeAssistant, world: FakeSerialWorld, caplog: pytest.LogCaptureFixture
+):
+    """The update a frame asked for reads PAPP's tag in the executor, where it is
+    held until the user has disabled PAPP: PAPP is not written, and Home Assistant
+    logs no warning about it."""
+    entry = await setup(hass, world, "hist-single", real_time=True)
+    removed = entity_id(hass, "sensor", "papp")
+    caplog.clear()
+    reading, release = threading.Event(), threading.Event()
+    get_value = LinkyMeter.get_value
+
+    def held_get_value(meter: LinkyMeter, tag: str) -> tuple[str | None, str | None]:
+        # Only the first read of PAPP outside the event loop is held: the update's.
+        if (
+            tag == "PAPP"
+            and threading.get_ident() != hass.loop_thread_id
+            and not reading.is_set()
+        ):
+            reading.set()
+            release.wait(5)
+        return get_value(meter, tag)
+
+    with patch.object(LinkyMeter, "get_value", held_get_value):
+        receive(world, TICMODE_HISTORIC, frame_of(["PAPP", "IINST"], "00033"))
+        assert await hass.async_add_executor_job(reading.wait, 5)
+        er.async_get(hass).async_update_entity(
+            removed, disabled_by=er.RegistryEntryDisabler.USER
+        )
+        assert hass.states.get(removed) is None
+        release.set()
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(removed) is None
+    assert [
+        r.getMessage() for r in caplog.records if "disabled" in r.getMessage()
+    ] == []
+
+
+@pytest.mark.parametrize("real_time", [True, False], ids=["on", "off"])
+async def test_an_entity_whose_entity_id_the_user_changes_follows_the_frames_again(
+    hass: HomeAssistant, world: FakeSerialWorld, real_time: bool
+):
+    """Home Assistant removes a flagged entity whose entity_id the user changes, and
+    adds the same entity again. With the option on, the next frame writes it. With
+    the option off, that frame writes nothing, and Home Assistant's own polling,
+    which the push before the change had stopped, updates it again."""
+    entry = await setup(hass, world, "hist-single", real_time=True)
+    tags = ["PAPP", "IINST"]
+    receive(world, TICMODE_HISTORIC, frame_of(tags, "00001"))
+    await hass.async_block_till_done()
+    er.async_get(hass).async_update_entity(
+        entity_id(hass, "sensor", "papp"), new_entity_id="sensor.renamed_power"
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.renamed_power").state == "1"
+    hass.config_entries.async_update_entry(entry, options={OPTIONS_REALTIME: real_time})
+    recorder = Recorder(hass)
+
+    receive(world, TICMODE_HISTORIC, frame_of(tags, "00002"))
+    await hass.async_block_till_done()
+    assert recorder.written(hass, tags) == (set(tags) if real_time else set())
+    await let_home_assistant_poll(hass)
+
+    assert hass.states.get("sensor.renamed_power").state == "2"

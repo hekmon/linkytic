@@ -834,6 +834,9 @@ class RegularIntSensor(LinkyTICSensor[int]):
     async def async_added_to_hass(self) -> None:
         """Ask the meter to tell us when it reads one of our tags."""
         await super().async_added_to_hass()
+        # When the user changes the entity_id, Home Assistant removes this entity
+        # and adds the same object again: from then on it answers the meter again.
+        self._removed = False
         description = self.entity_description
         if description.register_callback:
             for tag in (self._tag, *(description.fallback_tags or ())):
@@ -847,9 +850,9 @@ class RegularIntSensor(LinkyTICSensor[int]):
     def update_notification(self, realtime_option: bool) -> None:
         """Receive a notification from the serial reader when our tag has been read on the wire."""
         # The meter keeps the callbacks it was given and has no way to drop them. An
-        # entity removed while the entry stays loaded (one the user disables, which
-        # reloads the entry only later) must not be written: Home Assistant logs a
-        # warning that names this integration as buggy.
+        # entity removed while the entry stays loaded (one the user disables: Home
+        # Assistant reloads the entry only when it is enabled again) must not be
+        # written: Home Assistant logs a warning that names this integration as buggy.
         if self._removed:
             return
         # Realtime off
@@ -870,7 +873,25 @@ class RegularIntSensor(LinkyTICSensor[int]):
         )
         if self._attr_should_poll:
             self._attr_should_poll = False  # now that user has activated realtime, we will push data, no need for HA to poll us
-        self.schedule_update_ha_state(force_refresh=True)
+        self.hass.create_task(
+            self._async_update_unless_removed(),
+            f"Entity {self.entity_id} update on a notification of the meter",
+        )
+
+    async def _async_update_unless_removed(self) -> None:
+        """Update the entity and write its state, unless it is removed meanwhile.
+
+        Home Assistant's own scheduled update writes the state even when the user
+        disabled the entity after the notification, and then logs a warning that
+        names this integration as buggy. The update runs as Home Assistant runs it,
+        and the removal is checked before it starts and again before the state is
+        written, since the entity can be removed while the update runs.
+        """
+        if self._removed:
+            return
+        await self.async_device_update()
+        if not self._removed:
+            self.async_write_ha_state()
 
 
 @match(StatusRegisterSensorConfig)

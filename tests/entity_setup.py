@@ -10,13 +10,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SCAN_INTERVAL, SensorEntity
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_component import async_update_entity
-from pytest_homeassistant.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.linkytic import binary_sensor, sensor
 from custom_components.linkytic.const import (
@@ -109,6 +110,16 @@ async def poll(hass: HomeAssistant) -> None:
         if entry.platform == DOMAIN:
             await async_update_entity(hass, entry.entity_id)
     await hass.async_block_till_done()
+
+
+async def let_home_assistant_poll(hass: HomeAssistant) -> None:
+    """Move the time past the scan interval, and wait for Home Assistant's polls.
+
+    Home Assistant then updates only the entities it polls: those whose
+    should_poll is true.
+    """
+    async_fire_time_changed(hass, dt_util.utcnow() + SCAN_INTERVAL)
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 def unique_id(suffix: str) -> str:

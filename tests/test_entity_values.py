@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.linkytic.const import TICMODE_HISTORIC, TICMODE_STANDARD
 
 from .entity_setup import (
+    SERIAL_NUMBER,
     build_entities,
     is_numeric,
     poll,
@@ -133,9 +134,13 @@ async def test_numeric_and_text_entities_show_the_value_of_their_tag(
         suffix = suffix_of(entity)
         if suffix in STATUS_SENSORS or suffix in STATUS_BINARY_SENSORS:
             continue
-        if suffix in ("", "serial_connectivity", "adco", "stge"):
+        if suffix in ("", "serial_connectivity"):
             continue
-        if is_numeric(entity):
+        if suffix == "adco":
+            expected = SERIAL_NUMBER
+        elif suffix == "stge":
+            expected = "013AC501"
+        elif is_numeric(entity):
             expected = "12000" if suffix in ("pref", "pcoup") else "12"
         elif suffix == "date":
             expected = "07/01/23 12:05 (Eté)"

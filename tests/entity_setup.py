@@ -101,10 +101,12 @@ def receive(world: FakeSerialWorld, mode: str, tags: Iterable[Tag]) -> None:
 
 
 async def poll(hass: HomeAssistant) -> None:
-    """Update every entity of the integration once, as Home Assistant's polling does.
+    """Update every entity of the integration once, each awaited.
 
-    Home Assistant polls from a background task that tests cannot wait for, so the
-    entities are updated one by one instead, each awaited.
+    Home Assistant's own polling, which let_home_assistant_poll runs and waits for,
+    skips the entities whose should_poll is false, as real time makes them. This
+    updates them too, so that a test sees every entity's update whatever the
+    option, but it cannot show an entity that Home Assistant no longer polls.
     """
     for entry in list(er.async_get(hass).entities.values()):
         if entry.platform == DOMAIN:

@@ -109,7 +109,7 @@ def records(caplog: pytest.LogCaptureFixture, level: int):
     ]
 
 
-# G6: values
+# Values: each entity shows the value of its tag, converted as it declares.
 
 
 @pytest.mark.parametrize(("mode", "three_phase", "producer"), CONFIGURATIONS, ids=IDS)
@@ -283,7 +283,8 @@ async def test_status_register_binary_sensor_is_on_when_its_bit_is_set(
     assert state(hass, "binary_sensor", field).state == ("on" if inverted else "off")
 
 
-# G7: values an entity cannot show
+# Values an entity cannot show: it becomes unknown and logs the value once, and
+# no update raises.
 
 BAD_NUMBERS = [
     "abc",
@@ -549,7 +550,8 @@ async def test_no_entity_update_raises_on_frames_of_odd_values(
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
-# G8: availability
+# Availability: an entity that reads a tag is available exactly when the last
+# data holds one of its tags.
 
 
 @pytest.mark.parametrize(("mode", "three_phase", "producer"), CONFIGURATIONS, ids=IDS)

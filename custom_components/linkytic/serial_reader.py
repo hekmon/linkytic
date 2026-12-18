@@ -594,7 +594,8 @@ class LinkyMeter:
         if s_n_dataset.value != self._serial_number:
             raise SerialNumberMismatch(s_n_dataset.value)
 
-        if self._mismatch_logged:
+        # A probe stores no frame: the meter is not heard again until a frame is stored.
+        if self._mismatch_logged and self._config:
             self._mismatch_logged = False
             _LOGGER.info(
                 "Received a frame from the expected meter %s again",

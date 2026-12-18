@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import fcntl
+import logging
 import os
 import sys
 import termios
@@ -712,3 +713,54 @@ async def test_link_quality_starts_at_100_and_follows_the_datasets(world, hass, 
     y = (15 / 16) ** 4
     assert meter.link_quality_indicator == round(100 * y) == 77
     await meter.disconnect(None)
+
+
+# ---------------------------------------------------------------------------
+# A probe stores no frame, so no frame it reads ends a mismatch
+# ---------------------------------------------------------------------------
+
+OTHER_SERIAL_NUMBER = "022161654321"
+READER_LOGGER = "custom_components.linkytic.serial_reader"
+
+
+def one_write(mode: str, *serial_numbers: str) -> bytes:
+    """One chunk holding a frame for each serial number: a probe reads them in one go."""
+    tag = "ADSC" if mode == STD else "ADCO"
+    make = standard if mode == STD else historic
+    return b"".join(frame([make(tag, s)]) for s in serial_numbers)
+
+
+def reader_records(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == READER_LOGGER and r.levelno == level
+    ]
+
+
+@MODES
+async def test_a_probe_logs_no_record_of_hearing_the_meter_again(mode, caplog):
+    """On a real PTY a probe handles the frames that follow the one that set its number."""
+    caplog.set_level(logging.DEBUG, logger=READER_LOGGER)
+    block = one_write(mode, SERIAL_NUMBER, OTHER_SERIAL_NUMBER, SERIAL_NUMBER)
+    with pty_meter() as (path, master):
+        task = asyncio.ensure_future(LinkyMeter.probe_serial_number(path, mode == STD))
+        sender = asyncio.ensure_future(send_until_done(master, block, task))
+        assert await asyncio.wait_for(task, 10) == SERIAL_NUMBER
+        await sender
+    assert len(reader_records(caplog, logging.WARNING)) >= 1
+    assert reader_records(caplog, logging.INFO) == []
+
+
+@MODES
+async def test_a_probe_warns_of_a_mismatch_once(mode, caplog):
+    caplog.set_level(logging.DEBUG, logger=READER_LOGGER)
+    block = one_write(
+        mode, SERIAL_NUMBER, OTHER_SERIAL_NUMBER, SERIAL_NUMBER, OTHER_SERIAL_NUMBER
+    )
+    with pty_meter() as (path, master):
+        task = asyncio.ensure_future(LinkyMeter.probe_serial_number(path, mode == STD))
+        sender = asyncio.ensure_future(send_until_done(master, block, task))
+        assert await asyncio.wait_for(task, 10) == SERIAL_NUMBER
+        await sender
+    assert len(reader_records(caplog, logging.WARNING)) == 1

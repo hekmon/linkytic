@@ -387,6 +387,12 @@ class LinkyMeter:
         meter._path = config.data[SETUP_SERIAL]
         meter._mode_std = config.data[SETUP_TICMODE] == TICMODE_STANDARD
         await meter._connect_and_wait_for_serial_number()
+        if meter._lost:
+            # The number was read in the same turn as the loss: a meter that is
+            # already gone must not be returned as connected. A probe has no such
+            # need, it only reports the number.
+            await meter.disconnect(None)
+            raise TimeoutError("Connection lost right after the serial number was read")
         return meter
 
     async def _connect_and_wait_for_serial_number(self) -> str:
@@ -423,9 +429,6 @@ class LinkyMeter:
             serial_number = await asyncio.wait_for(
                 self._serial_number_read, timeout=CONNECTION_TIMEOUT
             )
-            if self._lost:
-                # The number was read in the same turn as the loss.
-                raise TimeoutError("Connection lost before the serial number was read")
         except BaseException:
             # Whatever ends the wait, cancellation included, the port is released
             # before the exception reaches the caller.

@@ -249,6 +249,20 @@ async def test_a_loss_in_the_turn_the_number_is_read_makes_connect_raise(
     hass.config_entries.async_schedule_reload.assert_not_called()
 
 
+@MODES
+@pytest.mark.parametrize("error", [None, OSError(errno.EIO, "unplugged")])
+async def test_a_probe_returns_the_number_read_in_the_turn_of_a_loss(
+    world, mode, error
+):
+    def read_then_lose(transport: FakeTransport) -> None:
+        transport.feed(meter_frame(mode))
+        transport.lose(error)
+
+    port = world.port(PATH, on_open=read_then_lose)
+    assert await LinkyMeter.probe_serial_number(PATH, mode == STD) == SERIAL_NUMBER
+    assert port.locked is False
+
+
 async def test_a_loss_before_probe_returns_makes_it_raise(world):
     port = world.port(PATH, on_open=lambda transport: transport.lose(None))
     with patch.object(serial_reader, "CONNECTION_TIMEOUT", 1000):

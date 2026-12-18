@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import termios
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -18,7 +19,9 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult, FlowResultType
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.linkytic.const import (
     DOMAIN,
@@ -441,3 +444,80 @@ async def test_options_form_stores_real_time_and_shows_it_back(
         again = await hass.config_entries.options.async_init(entry.entry_id)
         assert shown_default(again, OPTIONS_REALTIME) is value
         hass.config_entries.options.async_abort(again["flow_id"])
+
+
+def untouched_form_body(data_schema: list[dict[str, Any]]) -> dict[str, Any]:
+    """The body the frontend posts when a form is saved without touching it, built
+    from the `data_schema` Home Assistant serves. Only boolean fields the frontend
+    never hides are mirrored.
+
+    In home-assistant/frontend 20261028.5, the version Home Assistant 2026.11.1
+    pins, a field starts at its served suggested value if one is set, else at its
+    served `default` whenever that key is there, null included, else at false if
+    it is required (computeInitialHaFormData,
+    src/components/ha-form/compute-initial-ha-form-data.ts). A checkbox changes
+    that value only when it is clicked (src/components/ha-form/ha-form-boolean.ts),
+    and every value but undefined and "" is posted as JSON (_submitStep,
+    src/dialogs/config-flow/step-flow-form.ts).
+    """
+    body: dict[str, Any] = {}
+    for field in data_schema:
+        assert field.get("type") == "boolean", f"field not mirrored: {field!r}"
+        assert "visible" not in field, f"field not mirrored: {field!r}"
+        suggested = (field.get("description") or {}).get("suggested_value")
+        if suggested is not None:
+            body[field["name"]] = suggested
+        elif "default" in field:
+            body[field["name"]] = field["default"]
+        elif field["required"]:
+            body[field["name"]] = False
+    return body
+
+
+@pytest.mark.parametrize(
+    ("saved", "stored"),
+    (({}, False), ({OPTIONS_REALTIME: True}, True), ({OPTIONS_REALTIME: False}, False)),
+    ids=("no-options", "real_time-true", "real_time-false"),
+)
+async def test_options_form_saved_untouched_stores_the_value_it_showed(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    saved: dict[str, bool],
+    stored: bool,
+):
+    """Saving the options form without touching it, with the body the frontend
+    posts to the HTTP API, stores `{"real_time": <bool>}`: the value its box
+    showed, which is off when no option was saved. The form then shows it."""
+    assert await async_setup_component(hass, "config", {})
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=1,
+        unique_id="123456789012",
+        data=user_input(),
+        options=saved,
+    )
+    entry.add_to_hass(hass)
+    client = await hass_client()
+
+    response = await client.post(
+        "/api/config/config_entries/options/flow", json={"handler": entry.entry_id}
+    )
+    assert response.status == HTTPStatus.OK
+    form = await response.json()
+    response = await client.post(
+        f"/api/config/config_entries/options/flow/{form['flow_id']}",
+        json=untouched_form_body(form["data_schema"]),
+    )
+    assert response.status == HTTPStatus.OK, await response.text()
+    assert (await response.json())["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options == {OPTIONS_REALTIME: stored}
+    assert entry.options[OPTIONS_REALTIME] is stored
+
+    response = await client.post(
+        "/api/config/config_entries/options/flow", json={"handler": entry.entry_id}
+    )
+    assert response.status == HTTPStatus.OK
+    again = await response.json()
+    assert untouched_form_body(again["data_schema"]) == {OPTIONS_REALTIME: stored}
+    hass.config_entries.options.async_abort(again["flow_id"])

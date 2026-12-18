@@ -151,7 +151,11 @@ class OptionsFlowHandler(OptionsFlow):
                 {
                     vol.Required(
                         OPTIONS_REALTIME,
-                        default=self.config_entry.options.get(OPTIONS_REALTIME),
+                        # The frontend posts this default back unchanged if the box
+                        # is not clicked, and `bool` rejects the null a None default
+                        # becomes. No saved option means real time off, as
+                        # LinkyMeter reads it.
+                        default=self.config_entry.options.get(OPTIONS_REALTIME, False),
                     ): bool
                 }
             ),

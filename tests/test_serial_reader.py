@@ -453,7 +453,7 @@ def test_serial_number_mistmatch(mode, frame, caplog):
 
     with caplog.at_level(logging.WARNING):
         meter.frame_received(frame)
-    assert "different meter S/N" in caplog.text
+    assert "frames from the other meter are ignored" in caplog.text
 
 
 def test_tag_update():

@@ -100,6 +100,7 @@ async def test_user_step_creates_entry_for_readable_meter(
     stored = by_id or submitted
     if by_id:
         world.by_id[submitted] = by_id
+    world.reader_accepts(serial_number)
     world.add_meter(stored, serial_number, mode)
 
     result = await submit_user_step(
@@ -302,6 +303,7 @@ async def test_user_step_aborts_when_serial_number_is_already_configured(
 ):
     """Submitting a meter whose serial number is the unique id of an entry made by
     the flow aborts with `already_configured` and creates no entry."""
+    world.reader_accepts(serial_number)
     world.add_meter("/dev/ttyUSB0", serial_number, TICMODE_HISTORIC)
     world.add_meter("/dev/ttyUSB9", serial_number, TICMODE_STANDARD)
     first = await submit_user_step(hass, user_input("/dev/ttyUSB0"))

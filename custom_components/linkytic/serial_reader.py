@@ -54,6 +54,9 @@ HISTORIC_OVERPOWER_TAG = "ADPS"
 
 CONNECTION_TIMEOUT = 5
 
+# A valid serial number is 12 ASCII decimal digits.
+_SERIAL_NUMBER = re.compile(r"[0-9]{12}")
+
 
 class SerialNumberMismatch(Exception):
     """Serial Number Mismatch."""
@@ -228,6 +231,8 @@ class TICProtocol(asyncio.Protocol):
             datasets, all_valid = self._deserialize(frame)
             if all_valid:
                 self._meter.frame_received(datasets)
+            else:
+                self._meter.frame_dropped(datasets)
 
     @property
     def link_quality_indicator(self) -> int:
@@ -308,6 +313,10 @@ class LinkyMeter:
 
         self._serial_number: str | None = None
         self._serial_number_read: asyncio.Future[str] = asyncio.Future()
+        self._device_identification: dict[str, str | None] | None = None
+        # Whether a frame of another meter was dropped and not yet followed by a
+        # frame of this one, so that the mismatch is logged once.
+        self._mismatch_logged = False
 
         self._values: dict[str, Dataset] = {}
         self._protocol: TICProtocol | None = None
@@ -413,8 +422,11 @@ class LinkyMeter:
         return self._serial_number
 
     @property
-    def device_identification(self) -> dict[str, str | None]:
-        """Return the device identification, derived from its serial number."""
+    def device_identification(self) -> dict[str, str | None] | None:
+        """Return the device identification, derived from its serial number.
+
+        It is None until the serial number is read.
+        """
         return self._device_identification
 
     @property
@@ -460,34 +472,72 @@ class LinkyMeter:
                 self._handle_new_values(new_values)
 
         except SerialNumberMismatch as e:
-            _LOGGER.warning(
-                "Received a frame with a different meter S/N (%s), dropping frame to preserve saved data",
-                e.s_n,
-            )
+            self._log_mismatch(e.s_n)
+
+    @callback
+    def frame_dropped(self, valid_datasets: list[Dataset]) -> None:
+        """Callback for the reader when a frame held an invalid dataset.
+
+        Nothing of the frame is stored. Its serial number dataset is still used
+        to identify the meter when no number is known yet: that dataset has its own
+        checksum and the number its own format check, and on a noisy link, waiting
+        for a frame without any error could keep the meter unidentified for long.
+        """
+
+        if self._serial_number is None:
+            s_n_dataset = {d.tag: d for d in valid_datasets}.get(self._sn_tag)
+            if s_n_dataset is not None:
+                self._set_serial_number(s_n_dataset.value)
+
+    @property
+    def _sn_tag(self) -> str:
+        return SN_TAG_STANDARD if self._mode_std else SN_TAG_HISTORIC
+
+    def _log_mismatch(self, other: str) -> None:
+        """Log once that frames come from another meter, until this one is heard again."""
+        if self._mismatch_logged:
+            return
+        self._mismatch_logged = True
+        _LOGGER.warning(
+            "Received a frame from the meter with serial number %s, but the expected "
+            "meter is %s: frames from the other meter are ignored. Check the wiring of "
+            "the TIC link and the configured serial port",
+            other,
+            self._serial_number,
+        )
 
     def _check_serial_number(self, frame: dict[str, Dataset]) -> bool:
-        """Check the presence of serial number dataset in frame."""
+        """Tell whether a delivered frame comes from the meter and may be stored.
 
-        s_n_dataset = frame.get(SN_TAG_STANDARD if self._mode_std else SN_TAG_HISTORIC)
+        Raise SerialNumberMismatch when the frame holds another meter's number.
+        """
+
+        s_n_dataset = frame.get(self._sn_tag)
         if s_n_dataset is None:
             return False
 
-        if self._serial_number_read.done():
-            if s_n_dataset.value == self._serial_number:
-                return True
+        if self._serial_number is None:
+            return self._set_serial_number(s_n_dataset.value)
+
+        if s_n_dataset.value != self._serial_number:
             raise SerialNumberMismatch(s_n_dataset.value)
 
-        return self._set_serial_number(s_n_dataset.value)
+        if self._mismatch_logged:
+            self._mismatch_logged = False
+            _LOGGER.info(
+                "Received a frame from the expected meter %s again",
+                self._serial_number,
+            )
+        return True
 
     def _set_serial_number(self, s_n: str) -> bool:
         """Set the meter serial number on first read."""
         assert self._serial_number is None
 
-        if len(s_n) != 12:
+        if _SERIAL_NUMBER.fullmatch(s_n) is None:
             _LOGGER.debug(
-                "%s: ADS should be 12 char long, actually %d cannot parse: %s",
+                "%s: the serial number should be 12 digits, cannot parse: %s",
                 self._path,
-                len(s_n or ""),
                 s_n,
             )
             return False
@@ -509,8 +559,9 @@ class LinkyMeter:
         self._device_identification = device_identification
         # Parsing done
         _LOGGER.debug("Parsed ADS: %s", repr(self.device_identification))
-        # First read, sets the serial number
-        self._serial_number_read.set_result(s_n)
+        # First read, sets the serial number. The wait may have given up already.
+        if not self._serial_number_read.done():
+            self._serial_number_read.set_result(s_n)
         return True
 
     def _handle_new_values(self, new_values: dict[str, Dataset]) -> None:

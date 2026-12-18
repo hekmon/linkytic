@@ -9,8 +9,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
-from custom_components.linkytic.serial_reader import Dataset
+from pytest_homeassistant.common import MockConfigEntry
+
+from custom_components.linkytic import const
+from custom_components.linkytic.serial_reader import (
+    Dataset,
+    HistoricDataset,
+    LinkyMeter,
+    StandardDataset,
+    TICProtocol,
+)
 
 STX = b"\x02"
 ETX = b"\x03"
@@ -106,6 +116,56 @@ class RecordingMeter:
 
     def __init__(self) -> None:
         self.delivered: list[list[Dataset]] = []
+        self.dropped: list[list[Dataset]] = []
 
     def frame_received(self, datasets: list[Dataset]) -> None:
         self.delivered.append(datasets)
+
+    def frame_dropped(self, valid_datasets: list[Dataset]) -> None:
+        self.dropped.append(valid_datasets)
+
+
+class Feed:
+    """A real meter and its protocol, fed bytes without any port.
+
+    The meter has an entry, so it stores frames. It must be built in a running
+    event loop.
+    """
+
+    def __init__(
+        self,
+        mode: str,
+        options: dict[str, Any] | None = None,
+        title: str = "Linky meter",
+    ) -> None:
+        self.mode = mode
+        self.meter = LinkyMeter()
+        self.meter._mode_std = mode == const.TICMODE_STANDARD
+        self.meter._config = MockConfigEntry(
+            domain=const.DOMAIN,
+            title=title,
+            data={const.SETUP_SERIAL: "/dev/null", const.SETUP_TICMODE: mode},
+            options=options or {},
+        )
+        self.protocol = TICProtocol(
+            self.meter,
+            StandardDataset if mode == const.TICMODE_STANDARD else HistoricDataset,
+        )
+
+    def dataset(self, tag: str, value: str, horodate: str | None = None) -> bytes:
+        """A valid dataset of this feed's mode."""
+        if self.mode == const.TICMODE_STANDARD:
+            return standard(tag, value, horodate)
+        return historic(tag, value)
+
+    def send(self, *datasets: bytes) -> None:
+        """Feed one frame holding these datasets."""
+        self.protocol.data_received(frame(datasets))
+
+    def send_tags(self, *tags: tuple[str, str]) -> None:
+        """Feed one frame of valid datasets, given as (tag, value)."""
+        self.send(*(self.dataset(tag, value) for tag, value in tags))
+
+    @property
+    def sn_tag(self) -> str:
+        return "ADSC" if self.mode == const.TICMODE_STANDARD else "ADCO"

@@ -75,7 +75,7 @@ async def connect(hass: Any, mode: str, title: str = "Home meter") -> LinkyMeter
 
 
 # ---------------------------------------------------------------------------
-# G1: port parameters
+# Port parameters
 # ---------------------------------------------------------------------------
 
 
@@ -158,7 +158,7 @@ async def test_pty_settings_are_reported_and_read_back(hass, mode, baudrate, spe
 
 
 # ---------------------------------------------------------------------------
-# G6: connection state
+# Connection state, loss and reload
 # ---------------------------------------------------------------------------
 
 
@@ -272,7 +272,7 @@ async def test_a_loss_before_probe_returns_makes_it_raise(world):
 
 
 # ---------------------------------------------------------------------------
-# G7: connecting and probing
+# Connecting and probing: timeout, errors, cancellation
 # ---------------------------------------------------------------------------
 
 
@@ -604,7 +604,7 @@ async def assert_port_is_free(path: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# G8: release
+# Releasing the port on disconnect
 # ---------------------------------------------------------------------------
 
 
@@ -668,7 +668,7 @@ async def test_pty_port_is_free_after_disconnect(hass):
 
 
 # ---------------------------------------------------------------------------
-# G9: the rest of the surface
+# Name and mode of the meter
 # ---------------------------------------------------------------------------
 
 
@@ -693,7 +693,7 @@ async def test_a_probe_meter_is_named_linky(world):
 
 
 # ---------------------------------------------------------------------------
-# G10: link quality, from the opening
+# Link quality from the opening
 # ---------------------------------------------------------------------------
 
 

@@ -25,7 +25,7 @@ def value(feed: Feed, tag: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# G4: last data
+# The last data of each tag, kept from one frame to the next
 # ---------------------------------------------------------------------------
 
 
@@ -160,7 +160,7 @@ async def test_a_probe_meter_stores_nothing():
 
 
 # ---------------------------------------------------------------------------
-# G5: callbacks
+# The callbacks called for the tags of a frame
 # ---------------------------------------------------------------------------
 
 

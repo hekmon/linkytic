@@ -189,7 +189,7 @@ async def test_a_dropped_frame_is_no_mismatch_and_does_not_end_one(mode, caplog)
 
 
 # ---------------------------------------------------------------------------
-# G9: what the serial number identifies
+# What the serial number identifies about the meter
 # ---------------------------------------------------------------------------
 
 

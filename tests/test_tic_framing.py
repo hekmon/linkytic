@@ -192,7 +192,7 @@ def test_standard_dataset_wrong_checksum_is_a_checksum_error():
 
 
 # ---------------------------------------------------------------------------
-# G2: framing
+# Framing: where a frame and a dataset begin and end
 # ---------------------------------------------------------------------------
 
 
@@ -312,7 +312,7 @@ def test_frame_delivery_does_not_depend_on_chunking(mode):
 
 
 # ---------------------------------------------------------------------------
-# G11: the repository captures, and generated streams
+# Real captures and generated streams, whole and byte by byte
 # ---------------------------------------------------------------------------
 
 
@@ -411,7 +411,7 @@ def test_generated_streams(mode, seed):
 
 
 # ---------------------------------------------------------------------------
-# G10: link quality
+# Link quality
 # ---------------------------------------------------------------------------
 
 

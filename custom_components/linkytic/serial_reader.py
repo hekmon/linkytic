@@ -7,10 +7,11 @@ import logging
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import cast
 
 import serialx
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import HomeAssistant, callback
 
 from .const import (
     BYTESIZE,
@@ -52,7 +53,7 @@ SN_TAG_HISTORIC = "ADCO"
 
 HISTORIC_OVERPOWER_TAG = "ADPS"
 
-CONNECTION_TIMEOUT = 5
+CONNECTION_TIMEOUT = 10
 
 # A valid serial number is 12 ASCII decimal digits.
 _SERIAL_NUMBER = re.compile(r"[0-9]{12}")
@@ -213,13 +214,14 @@ class TICProtocol(asyncio.Protocol):
         """Init the protocol."""
         self._meter = meter
         self._buffer = bytearray()
-        self._transport: asyncio.BaseTransport | None = None
+        self._transport: serialx.BaseSerialTransport | None = None
+        self._close_requested = False
         self._lqi = LinkQualityIndicator()
         self._dataset_type = dataset_type
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Called when the connection is made."""
-        self._transport = transport
+        self._transport = cast("serialx.BaseSerialTransport", transport)
         self._meter.on_connection_made()
 
     def data_received(self, data: bytes) -> None:
@@ -290,16 +292,35 @@ class TICProtocol(asyncio.Protocol):
         return datasets, all_valid
 
     def connection_lost(self, exc: Exception | None) -> None:
-        """Called when the connection is lost."""
-        self._transport = None
+        """Called when the connection ends, whether serialx reports an error or not."""
         _LOGGER.debug("Connection lost: %s", exc)
-        if exc:
+        if self._close_requested:
+            self._meter.on_connection_closed()
+        else:
+            # A peer that closes cleanly is reported without an error by network
+            # transports. It is a loss all the same: no more frames will come.
             self._meter.on_connection_lost(exc)
 
     def close(self) -> None:
-        """Close the connection."""
+        """Request the close of the connection."""
+        self._close_requested = True
         if self._transport:
             self._transport.close()
+
+    async def wait_closed(self) -> None:
+        """Wait until the transport is closed, so that the port is released.
+
+        A cancellation of the caller does not cut the wait short: the port must
+        be released before the cancellation goes on.
+        """
+        if self._transport is None:
+            return
+        closed = asyncio.ensure_future(self._transport.wait_closed())
+        try:
+            await asyncio.shield(closed)
+        except asyncio.CancelledError:
+            await closed
+            raise
 
 
 class LinkyMeter:
@@ -317,6 +338,10 @@ class LinkyMeter:
         # Whether a frame of another meter was dropped and not yet followed by a
         # frame of this one, so that the mismatch is logged once.
         self._mismatch_logged = False
+        # Set once the connection has ended without the reader asking for it.
+        self._lost = False
+        # Set when the connection function returns the meter to its caller.
+        self._returned = False
 
         self._values: dict[str, Dataset] = {}
         self._protocol: TICProtocol | None = None
@@ -337,7 +362,7 @@ class LinkyMeter:
         meter._mode_std = mode
 
         s_n = await meter._connect_and_wait_for_serial_number()
-        await meter.disconnect(Event("probe_end"))
+        await meter.disconnect(None)
         return s_n
 
     @classmethod
@@ -372,28 +397,42 @@ class LinkyMeter:
             baudrate,
         )
 
-        _, self._protocol = await serialx.create_serial_connection(  # type: ignore[assignment]
+        def make_protocol() -> TICProtocol:
+            self._protocol = TICProtocol(self, dataset_type)
+            return self._protocol
+
+        # serialx releases the port itself when this raises, cancellation included.
+        await serialx.create_serial_connection(
             loop=asyncio.get_running_loop(),
-            protocol_factory=lambda: TICProtocol(self, dataset_type),
+            protocol_factory=make_protocol,
             url=self._path,
             baudrate=baudrate,
             byte_size=BYTESIZE,
             parity=PARITY,
             stopbits=STOPBITS,
+            exclusive=True,
         )
         try:
-            self._serial_number = await asyncio.wait_for(
+            serial_number = await asyncio.wait_for(
                 self._serial_number_read, timeout=CONNECTION_TIMEOUT
             )
-        except TimeoutError:
-            await self.disconnect(Event("Error"))
+            if self._lost:
+                # The number was read in the same turn as the loss.
+                raise TimeoutError("Connection lost before the serial number was read")
+        except BaseException:
+            # Whatever ends the wait, cancellation included, the port is released
+            # before the exception reaches the caller.
+            await self.disconnect(None)
             raise
-        return self._serial_number
+        self._returned = True
+        return serial_number
 
-    async def disconnect(self, event: Event) -> None:
-        """Disconnect the meter."""
+    async def disconnect(self, event: object) -> None:
+        """Disconnect the meter, and wait until the port is released."""
+        self._connected.clear()
         if self._protocol:
             self._protocol.close()
+            await self._protocol.wait_closed()
 
     @callback
     def get_value(self, tag: str) -> tuple[str | None, str | None]:
@@ -422,12 +461,13 @@ class LinkyMeter:
         return self._serial_number
 
     @property
-    def device_identification(self) -> dict[str, str | None] | None:
+    def device_identification(self) -> dict[str, str | None]:
         """Return the device identification, derived from its serial number.
 
         It is None until the serial number is read.
         """
-        return self._device_identification
+        # None until the serial number is read, although the annotation does not say it.
+        return cast("dict[str, str | None]", self._device_identification)
 
     @property
     def link_quality_indicator(self) -> int:
@@ -455,12 +495,34 @@ class LinkyMeter:
         self._connected.set()
 
     @callback
-    def on_connection_lost(self, e: Exception) -> None:
-        """Callback for the reader when connection has been lost."""
-        if self._connected.is_set():
-            _LOGGER.warning("Connection to Linky meter has been lost: %s", e)
-            if self._hass and self._config:
-                self._hass.config_entries.async_schedule_reload(self._config.entry_id)
+    def on_connection_closed(self) -> None:
+        """Callback for the reader when the connection it asked to close has closed."""
+        self._connected.clear()
+
+    @callback
+    def on_connection_lost(self, e: Exception | None) -> None:
+        """Callback for the reader when the connection ended without being asked to."""
+        if self._lost:
+            return
+        self._lost = True
+        self._connected.clear()
+        # No stale value is served from now on.
+        self._values = {}
+
+        if not self._returned:
+            # Whoever waits for the serial number must not wait out the timeout.
+            _LOGGER.debug(
+                "Connection to %s lost before the meter was ready: %s", self._path, e
+            )
+            if not self._serial_number_read.done():
+                self._serial_number_read.set_exception(
+                    TimeoutError("Connection lost before the serial number was read")
+                )
+            return
+
+        _LOGGER.warning("Connection to Linky meter has been lost: %s", e)
+        if self._hass and self._config:
+            self._hass.config_entries.async_schedule_reload(self._config.entry_id)
 
     @callback
     def frame_received(self, frame: list[Dataset]) -> None:

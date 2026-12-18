@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import patch
 
+from custom_components.linkytic import serial_reader
 from custom_components.linkytic.const import (
     MODE_HISTORIC_BAUD_RATE,
     MODE_HISTORIC_FIELD_SEPARATOR,
@@ -25,7 +26,6 @@ from custom_components.linkytic.const import (
     TICMODE_HISTORIC,
     TICMODE_STANDARD,
 )
-from custom_components.linkytic import serial_reader
 from custom_components.linkytic.serial_reader import Dataset
 
 SOF = b"\x02"
@@ -76,6 +76,12 @@ class FakeTransport:
 
     def is_closing(self) -> bool:
         return self.closed
+
+    async def wait_closed(self) -> None:
+        """Return once close() has told the protocol the connection is lost."""
+        assert self.closed, "wait_closed() is only expected after close()"
+        # close() queued connection_lost with call_soon, ahead of this task.
+        await asyncio.sleep(0)
 
 
 @dataclass

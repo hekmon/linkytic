@@ -29,6 +29,8 @@ LF = b"\n"
 HT = b"\t"
 SP = b" "
 
+SERIAL_NUMBER = "022161123456"
+
 RES = Path(__file__).resolve().parent.parent / "res"
 
 
@@ -165,6 +167,27 @@ class Feed:
     def send_tags(self, *tags: tuple[str, str]) -> None:
         """Feed one frame of valid datasets, given as (tag, value)."""
         self.send(*(self.dataset(tag, value) for tag, value in tags))
+
+    def send_stored(self, *tags: tuple[str, str]) -> None:
+        """Feed one frame of the expected meter: its serial number, then these tags."""
+        self.send_tags((self.sn_tag, SERIAL_NUMBER), *tags)
+
+    def listen(self, *tags: str) -> list[tuple[str, bool]]:
+        """Register a callback for each tag, and return the list its calls fill."""
+        calls: list[tuple[str, bool]] = []
+        for tag in tags:
+            self.meter.register_update_callback(
+                tag, lambda value, tag=tag: calls.append((tag, value))
+            )
+        return calls
+
+    def set_option(self, real_time: bool) -> None:
+        """Change the entry's real_time option, as a user does between two frames."""
+        self.meter._config = MockConfigEntry(
+            domain=const.DOMAIN,
+            data=dict(self.meter._config.data),
+            options={const.OPTIONS_REALTIME: real_time},
+        )
 
     @property
     def sn_tag(self) -> str:

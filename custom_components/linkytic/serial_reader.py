@@ -31,8 +31,8 @@ from .const import (
     PARITY,
     SETUP_SERIAL,
     SETUP_TICMODE,
+    SHORT_FRAME_CURRENT_TAGS,
     SHORT_FRAME_DETECTION_TAGS,
-    SHORT_FRAME_FORCED_UPDATE_TAGS,
     STOPBITS,
     TICMODE_STANDARD,
 )
@@ -564,8 +564,26 @@ class LinkyMeter:
             self._serial_number_read.set_result(s_n)
         return True
 
+    def _is_short_frame(self, new_values: dict[str, Dataset]) -> bool:
+        """Tell whether a historic frame is a short frame, by the datasets it holds.
+
+        Short frames are sent while an overcurrent lasts, with ADIR, and for one
+        minute after it, without ADIR: then they hold only the serial number and
+        the currents. A frame holding only the serial number, as a meter in standby
+        sends, is not one.
+        """
+        if self._mode_std:
+            return False
+        tags = new_values.keys()
+        if tags & SHORT_FRAME_DETECTION_TAGS:
+            return True
+        return bool(tags & SHORT_FRAME_CURRENT_TAGS) and tags <= {
+            SN_TAG_HISTORIC,
+            *SHORT_FRAME_CURRENT_TAGS,
+        }
+
     def _handle_new_values(self, new_values: dict[str, Dataset]) -> None:
-        """Handles data updates for new values."""
+        """Store a delivered frame and call the callbacks of the tags it changes."""
 
         # TODO: this should be the role of a DataUpdateCoordinator
         # Prevent protocol from pushing data in probe mode
@@ -574,48 +592,40 @@ class LinkyMeter:
         # forced ?
         realtime = self._config.options.get(OPTIONS_REALTIME, False)
 
-        # Missing and new data to be updated
-        tags_to_update = self._values.keys() | new_values.keys()
-
-        # Check for historic short frames
-        if not self._mode_std and new_values.keys() & SHORT_FRAME_DETECTION_TAGS:
+        # The callback of each tag to call, and the value to pass it.
+        calls: dict[str, bool]
+        if self._is_short_frame(new_values):
             if not self._historic_short_frame_active > 0:
                 _LOGGER.info("Short frame burst detected.")
 
+            # The two non-short frames that follow merge as well.
             self._historic_short_frame_active = 2
 
             # Don't clear long frame data, and update short frame values
             self._values.update(new_values)
-
-            for tag in new_values:
-                callback = self._update_callbacks.get(tag)
-                if callback:
-                    callback(True)
-            # Don't propagate other data
-            return
-
-        if (
-            self._historic_short_frame_active > 0
-            and not new_values.keys() & SHORT_FRAME_DETECTION_TAGS
-        ):
+            calls = dict.fromkeys(new_values, True)
+        elif self._historic_short_frame_active > 0:
             self._historic_short_frame_active -= 1
-
-            self._values.update(new_values)
 
             # Only update values received, don't bother updating missing tags, the logic is complex enough
             # and short frames are uncommon and should not last very long...
+            self._values.update(new_values)
+            calls = dict.fromkeys(new_values, realtime)
+        else:
+            # Missing and new data to be updated
+            calls = dict.fromkeys(self._values.keys() | new_values.keys(), realtime)
+            self._values = new_values
 
-            for updated_tag in new_values.keys():
-                callback = self._update_callbacks.get(updated_tag)
-                if callback:
-                    callback(realtime)
-            return
+        # The overpower alert is pushed whenever a frame carries it.
+        if not self._mode_std and HISTORIC_OVERPOWER_TAG in new_values:
+            calls[HISTORIC_OVERPOWER_TAG] = True
 
-        # OVERPOWER TAG should auto-update on callback
-
-        self._values = new_values
-
-        for tag in tags_to_update:
+        for tag, value in calls.items():
             callback = self._update_callbacks.get(tag)
-            if callback:
-                callback(realtime)
+            if callback is None:
+                continue
+            try:
+                callback(value)
+            except Exception:
+                # One callback must not stop the others, nor leave the frame to be delivered again.
+                _LOGGER.exception("The update callback of %s raised", tag)

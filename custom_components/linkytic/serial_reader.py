@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -41,6 +42,10 @@ _LOGGER = logging.getLogger(__name__)
 SOF = b"\x02"
 EOF = b"\x03"
 EOD = b"\x0d"
+
+# Each byte that ends a dataset, CR or LF, as a one-byte value.
+DATASET_SEPARATOR_BYTES = tuple(bytes([byte]) for byte in DATASET_SEPARATOR)
+_DATASET_SPLIT = re.compile(b"[" + re.escape(DATASET_SEPARATOR) + b"]+")
 
 SN_TAG_STANDARD = "ADSC"
 SN_TAG_HISTORIC = "ADCO"
@@ -95,35 +100,52 @@ class Dataset:
         """Compute the checksum of a given control data."""
         return (sum(control_data) & 0x3F) + 0x20
 
+    @staticmethod
+    def _check_raw(raw_dataset: bytes, separator: bytes) -> int:
+        """Return the checksum byte of a raw dataset, after the checks both modes share.
+
+        The dataset must be ASCII, hold no CR or LF, end with a separator and a
+        checksum byte in 0x20-0x5F.
+        """
+        if (
+            len(raw_dataset) < 2
+            or not raw_dataset.isascii()
+            or any(byte in raw_dataset for byte in DATASET_SEPARATOR_BYTES)
+            or raw_dataset[-2:-1] != separator
+        ):
+            raise MalformatedDatasetException(raw_dataset)
+        checksum = raw_dataset[-1]
+        if not 0x20 <= checksum <= 0x5F:
+            raise MalformatedDatasetException(raw_dataset)
+        return checksum
+
 
 class HistoricDataset(Dataset):
     """Represents a dataset from a historic Linky TIC frame."""
 
     @classmethod
     def from_raw(cls, raw_dataset: bytes) -> Dataset:
-        """Create a dataset from a raw TIC frame line."""
-        try:
-            (raw_tag, raw_value, raw_checksum) = raw_dataset.strip(
-                DATASET_SEPARATOR
-            ).split(MODE_HISTORIC_FIELD_SEPARATOR, maxsplit=2)
-            tag = raw_tag.decode("ascii")
-            value = raw_value.decode("ascii")
-            checksum = ord(raw_checksum)
-            if not 0x20 <= checksum <= 0x5F:
-                raise ValueError(  # noqa: TRY301
-                    f"Checksum {checksum} is not in the valid range (0x20-0x5F)"
-                )
+        """Create a dataset from a raw TIC frame line.
 
-        except (ValueError, TypeError, UnicodeDecodeError) as e:
-            raise MalformatedDatasetException(raw_dataset) from e
+        The dataset is `tag SP value SP checksum`, read by position: the checksum
+        is the last byte and may itself be SP, and the value is everything between
+        the first SP and the SP before the checksum, so it may contain SP.
+        """
+        checksum = cls._check_raw(raw_dataset, MODE_HISTORIC_FIELD_SEPARATOR)
+        first_separator = raw_dataset.find(MODE_HISTORIC_FIELD_SEPARATOR)
+        # Tag and value are both required: the tag ends at the first separator
+        # and the value must not be empty.
+        if first_separator < 1 or first_separator > len(raw_dataset) - 4:
+            raise MalformatedDatasetException(raw_dataset)
+        raw_tag = raw_dataset[:first_separator]
+        raw_value = raw_dataset[first_separator + 1 : -2]
 
-        if (
-            cls.compute_checksum(raw_tag + MODE_HISTORIC_FIELD_SEPARATOR + raw_value)
-            != checksum
-        ):
+        # The checksum covers the tag, a separator and the value, but not the
+        # separator that precedes the checksum.
+        if cls.compute_checksum(raw_dataset[:-2]) != checksum:
             raise InvalidChecksumException(raw_dataset)
 
-        return Dataset(tag, value, None)
+        return Dataset(raw_tag.decode("ascii"), raw_value.decode("ascii"), None)
 
 
 class StandardDataset(Dataset):
@@ -131,48 +153,35 @@ class StandardDataset(Dataset):
 
     @classmethod
     def from_raw(cls, raw_dataset: bytes) -> Dataset:
-        """Create a dataset from a raw TIC frame line."""
-        try:
-            match raw_dataset.strip(DATASET_SEPARATOR).split(
-                MODE_STANDARD_FIELD_SEPARATOR
-            ):
-                case [raw_tag, raw_timestamp, raw_value, raw_checksum]:
-                    pass
-                case [raw_tag, raw_value, raw_checksum]:
-                    raw_timestamp = b""
-                case _:
-                    raise ValueError(  # noqa: TRY301
-                        f"Unexpected number of fields in standard dataset: {raw_dataset!r}"
-                    )
-            tag = raw_tag.decode("ascii")
-            timestamp = raw_timestamp.decode("ascii") if raw_timestamp else None
-            value = raw_value.decode("ascii")
-            checksum = ord(raw_checksum)
-            if not 0x20 <= checksum <= 0x5F:
-                raise ValueError(  # noqa: TRY301
-                    f"Checksum {checksum} is not in the valid range (0x20-0x5F)"
-                )
+        """Create a dataset from a raw TIC frame line.
 
-        except (ValueError, TypeError, UnicodeDecodeError) as e:
-            raise MalformatedDatasetException(raw_dataset) from e
+        The dataset is `tag HT value HT checksum` or
+        `tag HT horodate HT value HT checksum`. The tag is required, the value
+        may be empty, and an empty horodate counts as none.
+        """
+        checksum = cls._check_raw(raw_dataset, MODE_STANDARD_FIELD_SEPARATOR)
+        match raw_dataset[:-2].split(MODE_STANDARD_FIELD_SEPARATOR):
+            case [raw_tag, raw_value]:
+                raw_timestamp = b""
+            case [raw_tag, raw_timestamp, raw_value]:
+                pass
+            case _:
+                raise MalformatedDatasetException(raw_dataset)
 
-        if (
-            cls.compute_checksum(
-                raw_tag
-                + MODE_STANDARD_FIELD_SEPARATOR
-                + (
-                    raw_timestamp + MODE_STANDARD_FIELD_SEPARATOR
-                    if raw_timestamp
-                    else b""
-                )
-                + raw_value
-                + MODE_STANDARD_FIELD_SEPARATOR
-            )
-            != checksum
-        ):
+        # The tag is required, as in historic mode. The value may be empty.
+        if not raw_tag:
+            raise MalformatedDatasetException(raw_dataset)
+
+        # The checksum covers the bytes as received, from the tag to the separator
+        # before it, so both separators around an empty horodate count.
+        if cls.compute_checksum(raw_dataset[:-1]) != checksum:
             raise InvalidChecksumException(raw_dataset)
 
-        return Dataset(tag, value, timestamp)
+        return Dataset(
+            raw_tag.decode("ascii"),
+            raw_value.decode("ascii"),
+            raw_timestamp.decode("ascii") if raw_timestamp else None,
+        )
 
 
 class LinkQualityIndicator:
@@ -216,51 +225,64 @@ class TICProtocol(asyncio.Protocol):
         self._buffer += data
 
         for frame in self._extract_frames():
-            self._meter.frame_received(frame)
+            datasets, all_valid = self._deserialize(frame)
+            if all_valid:
+                self._meter.frame_received(datasets)
 
     @property
     def link_quality_indicator(self) -> int:
         """Return the LQI value, in percent."""
         return self._lqi.get_value()
 
-    def _extract_frames(self) -> Iterator[list[Dataset]]:
-        """Extract complete frames from the buffer."""
+    def _extract_frames(self) -> Iterator[bytes]:
+        """Extract complete frames from the buffer, each from its last STX to its ETX.
+
+        A frame interrupted by another STX keeps only the part after the last STX,
+        so that no frame mixes two readings. The bytes up to an ETX are used up by
+        it: a later ETX starts no frame from them.
+        """
         while True:
-            sof_index = self._buffer.find(SOF)
-            if sof_index < 0:
-                self._buffer.clear()
-                break
-            if sof_index > 0:
-                del self._buffer[:sof_index]
-
-            # At this point, the buffer starts with SOF.
-            eof_index = self._buffer.find(EOF, 1)
+            eof_index = self._buffer.find(EOF)
             if eof_index < 0:
-                break
+                # No frame is complete. Whatever precedes the last STX can never
+                # be part of one.
+                sof_index = self._buffer.rfind(SOF)
+                if sof_index < 0:
+                    self._buffer.clear()
+                elif sof_index > 0:
+                    del self._buffer[:sof_index]
+                return
 
-            yield self._deserialize(self._buffer[: eof_index + 1])
+            sof_index = self._buffer.rfind(SOF, 0, eof_index)
+            frame = bytes(self._buffer[sof_index : eof_index + 1])
             del self._buffer[: eof_index + 1]
+            if sof_index >= 0:
+                yield frame
 
-    def _deserialize(self, frame: bytearray) -> list[Dataset]:
-        """Deserialize the frame into datasets. Only valid dataset are reported."""
+    def _deserialize(self, frame: bytes) -> tuple[list[Dataset], bool]:
+        """Deserialize the frame into its valid datasets, and tell whether all were valid.
+
+        Every dataset of the frame counts in the link quality, valid or not.
+        """
 
         _LOGGER.debug("Received frame: %s", frame)
-        datasets = []
-        for raw_dataset in frame.strip(SOF + EOF).split(EOD):
+        datasets: list[Dataset] = []
+        all_valid = True
+        for raw_dataset in _DATASET_SPLIT.split(frame[1:-1]):
             if not raw_dataset:
-                # Pass last empty data
                 continue
             try:
-                dataset = self._dataset_type.from_raw(bytes(raw_dataset))
+                dataset = self._dataset_type.from_raw(raw_dataset)
             except (MalformatedDatasetException, InvalidChecksumException) as e:
                 _LOGGER.debug("Malformed dataset: %s", e)
                 self._lqi.update(False)
+                all_valid = False
             else:
                 datasets.append(dataset)
                 self._lqi.update(True)
 
         _LOGGER.debug("Returned datasets: %s", datasets)
-        return datasets
+        return datasets, all_valid
 
     def connection_lost(self, exc: Exception | None) -> None:
         """Called when the connection is lost."""

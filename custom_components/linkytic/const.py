@@ -42,9 +42,17 @@ MODE_STANDARD_FIELD_SEPARATOR = b"\x09"
 MODE_HISTORIC_BAUD_RATE = 1200
 MODE_HISTORIC_FIELD_SEPARATOR = b"\x20"
 
+# Both CR and LF end a dataset. The spec has LF start and CR end each dataset, but
+# the standard capture in res/ separates some datasets with LF alone, and every
+# dataset still carries its own checksum, so accepting LF costs no safety.
 DATASET_SEPARATOR = b"\r\n"
 
+# A historic frame holding one of these is a short frame, sent while an
+# overcurrent lasts.
 SHORT_FRAME_DETECTION_TAGS = ["ADIR1", "ADIR2", "ADIR3"]
+# After an overcurrent, short frames without ADIR follow for a minute: they hold
+# only the serial number and these currents.
+SHORT_FRAME_CURRENT_TAGS = ["IINST1", "IINST2", "IINST3"]
 SHORT_FRAME_FORCED_UPDATE_TAGS = [
     "ADIR1",
     "ADIR2",

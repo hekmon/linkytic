@@ -94,7 +94,7 @@ class Install:
             len(self.serial) != 12
             or (self.serial[4:6] in PILOT_TYPE_CODES) != self.pilot
         ):
-            # The reader only accepts 12 characters, and characters 5-6 are the
+            # The reader only accepts 12 digits, and characters 5-6 are the
             # meter type, which decides the tags the meter sends.
             raise ValueError(f"{self.serial!r} does not fit a {self.type_code} meter")
 

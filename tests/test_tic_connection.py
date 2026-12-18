@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import fcntl
 import os
 import sys
 import termios
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -15,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import serialx
 from pytest_homeassistant.common import MockConfigEntry
+from serialx import descriptor_transport
 
 from custom_components.linkytic import const, serial_reader
 from custom_components.linkytic.serial_reader import LinkyMeter
@@ -404,6 +407,130 @@ async def test_cancelling_a_probe_while_it_closes_releases_the_port(world):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert port.locked is False
+
+
+async def turns(count: int = 10) -> None:
+    for _ in range(count):
+        await asyncio.sleep(0)
+
+
+async def test_a_second_cancellation_does_not_cut_a_probe_close_short(world):
+    world.hold_release = True
+    port = world.port(PATH, frame=meter_frame(HIST))
+    task = asyncio.ensure_future(LinkyMeter.probe_serial_number(PATH, False))
+    await wait_until_close_requested(port)
+    task.cancel()
+    await turns()
+    assert not task.done()
+    task.cancel()
+    await turns()
+    # Neither cancellation may reach the caller while the port is locked.
+    assert not task.done()
+    assert port.locked is True
+    port.transports[0].release_gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert port.locked is False
+
+
+async def test_a_second_cancellation_does_not_cut_a_connect_cleanup_short(world, hass):
+    world.hold_release = True
+    port = world.port(PATH)
+    with patch.object(serial_reader, "CONNECTION_TIMEOUT", 1000):
+        task = asyncio.ensure_future(connect(hass, HIST))
+        while not port.transports:
+            await asyncio.sleep(0)
+        # The first cancellation ends the wait for the serial number, the
+        # next two arrive while the reader closes the port.
+        task.cancel()
+        await bounded(port.transports[0].close_requested.wait())
+        task.cancel()
+        await turns()
+        task.cancel()
+        await turns()
+        assert not task.done()
+        assert port.locked is True
+        port.transports[0].release_gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert port.locked is False
+
+
+async def test_a_disconnect_cancelled_twice_does_not_break_the_next_one(world, hass):
+    world.hold_release = True
+    port = world.port(PATH, frame=meter_frame(HIST))
+    meter = await connect(hass, HIST)
+    closing = asyncio.ensure_future(meter.disconnect(None))
+    await bounded(port.transports[0].close_requested.wait())
+    closing.cancel()
+    await turns()
+    closing.cancel()
+    await turns()
+    assert not closing.done()
+    assert port.locked is True
+    port.transports[0].release_gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert port.locked is False
+    await bounded(meter.disconnect(None))
+
+
+class HeldClose:
+    """Holds serialx's descriptor close, which runs in an executor, until opened."""
+
+    def __init__(self) -> None:
+        self.called = threading.Event()
+        self.gate = threading.Event()
+        self.real = descriptor_transport._safe_close
+
+    def __call__(self, fd: int) -> None:
+        self.called.set()
+        self.gate.wait(10)
+        self.real(fd)
+
+
+def holds_the_lock(path: str) -> bool:
+    """Whether serialx's exclusive lock (flock) is held on the port."""
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+async def test_pty_a_disconnect_cancelled_twice_does_not_break_the_next_one(hass):
+    """With serialx, a cancelled wait would leave its close-wait cancelled for good."""
+    held = HeldClose()
+    with pty_meter() as (path, master):
+        config = MockConfigEntry(
+            domain=const.DOMAIN,
+            data={const.SETUP_SERIAL: path, const.SETUP_TICMODE: HIST},
+        )
+        task = asyncio.ensure_future(LinkyMeter.connect_from_config(hass, config))
+        sender = asyncio.ensure_future(send_until_done(master, meter_frame(HIST), task))
+        meter = await task
+        await sender
+        try:
+            with patch.object(descriptor_transport, "_safe_close", held):
+                closing = asyncio.ensure_future(meter.disconnect(None))
+                while not held.called.is_set():
+                    await asyncio.sleep(0.01)
+                closing.cancel()
+                await turns()
+                closing.cancel()
+                await turns()
+                assert not closing.done()
+                assert holds_the_lock(path)
+                held.gate.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await closing
+            assert not holds_the_lock(path)
+            await bounded(meter.disconnect(None))
+        finally:
+            held.gate.set()
 
 
 @pytest.mark.parametrize(

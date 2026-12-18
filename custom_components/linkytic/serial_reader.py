@@ -310,17 +310,24 @@ class TICProtocol(asyncio.Protocol):
     async def wait_closed(self) -> None:
         """Wait until the transport is closed, so that the port is released.
 
-        A cancellation of the caller does not cut the wait short: the port must
-        be released before the cancellation goes on.
+        Cancellations of the caller, however many, do not cut the wait short: the
+        port must be released before the first one goes on.
         """
         if self._transport is None:
             return
         closed = asyncio.ensure_future(self._transport.wait_closed())
-        try:
-            await asyncio.shield(closed)
-        except asyncio.CancelledError:
-            await closed
-            raise
+        cancelled = False
+        while not closed.done():
+            try:
+                await asyncio.shield(closed)
+            except asyncio.CancelledError:
+                # Each cancellation is shielded again: awaiting the task itself
+                # would let a second one cancel it, and the transport's own
+                # close-wait with it, which then stays cancelled for every later
+                # wait on this transport.
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 class LinkyMeter:

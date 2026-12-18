@@ -341,8 +341,10 @@ class LinkyMeter:
         self._serial_number: str | None = None
         self._serial_number_read: asyncio.Future[str] = asyncio.Future()
         self._device_identification: dict[str, str | None] | None = None
-        # Whether a frame of another meter was dropped and not yet followed by a
-        # frame of this one, so that the mismatch is logged once.
+        # Whether a frame of another meter was dropped and the mismatch has not
+        # ended, so that it is logged once. A meter that stores frames ends it
+        # with the next frame from this meter; a probe stores none and never
+        # ends it.
         self._mismatch_logged = False
         # Set once the connection has ended without the reader asking for it.
         self._lost = False

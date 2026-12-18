@@ -576,9 +576,14 @@ async def test_a_missing_port_raises_the_open_error(world, hass):
         await connect(hass, HIST)
 
 
+@pytest.mark.parametrize("function", ["connect", "probe"])
 @pytest.mark.parametrize("mode", [HIST, STD])
-async def test_pty_timeout_releases_the_real_lock(hass, mode):
+async def test_pty_timeout_releases_the_real_lock(hass, mode, function):
     """With a real port: after the timeout, another exclusive open succeeds."""
+    # Each case uses a fresh PTY and applies the reader's 7E1 to it once. A Linux
+    # PTY always keeps 8N1, so a second 7E1 request changes nothing that the PTY
+    # keeps, and Debian's C library then fails that request with EINVAL. The
+    # check afterwards asks for serialx's default 8N1, which the PTY keeps.
     with pty_meter() as (path, _master):
         config = MockConfigEntry(
             domain=const.DOMAIN,
@@ -586,9 +591,10 @@ async def test_pty_timeout_releases_the_real_lock(hass, mode):
         )
         with patch.object(serial_reader, "CONNECTION_TIMEOUT", 0.2):
             with pytest.raises(TimeoutError):
-                await LinkyMeter.connect_from_config(hass, config)
-            with pytest.raises(TimeoutError):
-                await LinkyMeter.probe_serial_number(path, mode == STD)
+                if function == "connect":
+                    await LinkyMeter.connect_from_config(hass, config)
+                else:
+                    await LinkyMeter.probe_serial_number(path, mode == STD)
         await assert_port_is_free(path)
 
 

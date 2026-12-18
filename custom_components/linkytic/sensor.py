@@ -855,8 +855,9 @@ class RegularIntSensor(LinkyTICSensor[int]):
         """Receive a notification from the serial reader when our tag has been read on the wire."""
         # The meter keeps the callbacks it was given and has no way to drop them. An
         # entity removed while the entry stays loaded (one the user disables: Home
-        # Assistant reloads the entry only when it is enabled again) must not be
-        # written: Home Assistant logs a warning that names this integration as buggy.
+        # Assistant reloads the entry only when it is enabled again) must not ask for a
+        # write: Home Assistant writes nothing for it and logs a warning that names this
+        # integration as buggy.
         if self._removed:
             return
         # Realtime off
@@ -885,11 +886,11 @@ class RegularIntSensor(LinkyTICSensor[int]):
     async def _async_update_unless_removed(self) -> None:
         """Update the entity and write its state, unless it is removed meanwhile.
 
-        Home Assistant's own scheduled update writes the state even when the user
-        disabled the entity after the notification, and then logs a warning that
-        names this integration as buggy. The update runs as Home Assistant runs it,
-        and the removal is checked before it starts and again before the state is
-        written, since the entity can be removed while the update runs.
+        When the user disabled the entity after the notification, Home Assistant
+        writes nothing for it and logs a warning that names this integration as
+        buggy. The update runs as Home Assistant runs it, and the removal is checked
+        before it starts and again before the state is written, since the entity can
+        be removed while the update runs.
         """
         if self._removed:
             return

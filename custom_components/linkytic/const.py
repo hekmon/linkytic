@@ -53,14 +53,6 @@ SHORT_FRAME_DETECTION_TAGS = ["ADIR1", "ADIR2", "ADIR3"]
 # After an overcurrent, short frames without ADIR follow for a minute: they hold
 # only the serial number and these currents.
 SHORT_FRAME_CURRENT_TAGS = ["IINST1", "IINST2", "IINST3"]
-SHORT_FRAME_FORCED_UPDATE_TAGS = [
-    "ADIR1",
-    "ADIR2",
-    "ADIR3",
-    "IINST1",
-    "IINST2",
-    "IINST3",
-]
 
 
 # Device identification

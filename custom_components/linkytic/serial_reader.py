@@ -42,7 +42,6 @@ _LOGGER = logging.getLogger(__name__)
 
 SOF = b"\x02"
 EOF = b"\x03"
-EOD = b"\x0d"
 
 # Each byte that ends a dataset, CR or LF, as a one-byte value.
 DATASET_SEPARATOR_BYTES = tuple(bytes([byte]) for byte in DATASET_SEPARATOR)

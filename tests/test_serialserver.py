@@ -120,8 +120,14 @@ def sb(code: int, value: bytes = b"") -> bytes:
     )
 
 
+# The code that Telnet.feed gives to what is not an RFC 2217 answer: a data
+# byte, or a telnet command that is not one.
+STRAY = -1
+
+
 class Telnet:
-    """Split what the server sends into answers, as (code, value), and the rest."""
+    """Split what the server sends into answers, as (code, value), and strays,
+    as (STRAY, the bytes themselves). Nothing the server sends is dropped."""
 
     def __init__(self) -> None:
         self._state = "data"
@@ -129,21 +135,26 @@ class Telnet:
         self._command = 0
 
     def feed(self, data: bytes) -> list[tuple[int, bytes]]:
-        """The RFC 2217 answers that `data` completes, in order."""
-        answers: list[tuple[int, bytes]] = []
+        """The RFC 2217 answers and the strays that `data` completes, in order."""
+        found: list[tuple[int, bytes]] = []
         for byte in data:
             if self._state == "data":
                 if byte == IAC:
                     self._state = "iac"
+                else:
+                    found.append((STRAY, bytes([byte])))
             elif self._state == "iac":
                 if byte == SB:
                     self._buffer = bytearray()
                     self._state = "sb"
                 elif byte in (WILL, WONT, DO, DONT):
+                    self._command = byte
                     self._state = "option"
                 else:
+                    found.append((STRAY, bytes([IAC, byte])))
                     self._state = "data"
             elif self._state == "option":
+                found.append((STRAY, bytes([IAC, self._command, byte])))
                 self._state = "data"
             elif self._state == "sb":
                 if byte == IAC:
@@ -156,9 +167,16 @@ class Telnet:
                     self._state = "sb"
                 else:
                     if byte == SE and self._buffer[:1] == bytes([COM_PORT]):
-                        answers.append((self._buffer[1], bytes(self._buffer[2:])))
+                        found.append((self._buffer[1], bytes(self._buffer[2:])))
+                    else:
+                        found.append(
+                            (
+                                STRAY,
+                                bytes([IAC, SB]) + self._buffer + bytes([IAC, byte]),
+                            )
+                        )
                     self._state = "data"
-        return answers
+        return found
 
 
 def fence_for(code: int) -> tuple[bytes, int]:

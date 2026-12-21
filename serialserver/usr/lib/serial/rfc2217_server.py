@@ -17,12 +17,51 @@ import serial
 import serial.rfc2217
 
 
+class AckingPortManager(serial.rfc2217.PortManager):
+    """PortManager that also answers SET-LINESTATE-MASK and SET-MODEMSTATE-MASK.
+
+    RFC 2217 section 2 has the server acknowledge every command with the value
+    in effect. pyserial 3.5's PortManager stores the two masks and sends
+    nothing, which pyserial's own client never notices because it never sends
+    them. serialx sends both while it opens the port and waits for the answers,
+    so it gave up after its 5 s time-out.
+
+    PortManager stores the masks inside _telnet_process_subnegotiation and has
+    no other hook there, so that private method is wrapped rather than
+    replaced: every other command goes through pyserial's code unchanged.
+    """
+
+    _MASKS = {
+        serial.rfc2217.SET_LINESTATE_MASK: (
+            'linstate_mask', serial.rfc2217.SERVER_SET_LINESTATE_MASK),
+        serial.rfc2217.SET_MODEMSTATE_MASK: (
+            'modemstate_mask', serial.rfc2217.SERVER_SET_MODEMSTATE_MASK),
+    }
+
+    def _telnet_process_subnegotiation(self, suboption):
+        mask = None
+        if suboption[0:1] == serial.rfc2217.COM_PORT_OPTION:
+            mask = self._MASKS.get(suboption[1:2])
+        if mask is None:
+            super()._telnet_process_subnegotiation(suboption)
+            return
+        if len(suboption) < 3:
+            # No value byte. pyserial's ord() on the empty slice raises
+            # TypeError, which would end the whole server process, so the
+            # command is dropped: no answer and no change.
+            return
+        # pyserial keeps the first value byte and ignores the rest.
+        super()._telnet_process_subnegotiation(suboption)
+        attribute, answer = mask
+        self.rfc2217_send_subnegotiation(answer, bytes([getattr(self, attribute)]))
+
+
 class Redirector(object):
     def __init__(self, serial_instance, socket, debug=False):
         self.serial = serial_instance
         self.socket = socket
         self._write_lock = threading.Lock()
-        self.rfc2217 = serial.rfc2217.PortManager(
+        self.rfc2217 = AckingPortManager(
             self.serial,
             self,
             logger=logging.getLogger('rfc2217.server') if debug else None)

@@ -9,6 +9,7 @@ server -> client, which checks both directions of the data.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import socket
 import subprocess
 import sys
@@ -321,6 +322,60 @@ def test_a_mask_command_without_a_value_gets_no_answer_and_the_server_serves_on(
     finally:
         client.close()
     assert proc.poll() is None
+
+
+def test_the_modem_state_mask_answered_is_the_one_the_server_applies(server) -> None:
+    """The modem state a client polls is masked with the mask it set last."""
+    _, port = server
+    client = RawClient(port)
+
+    def polled() -> set[bytes]:
+        # The server's own notification may come before the poll's answer; both
+        # carry the state under the mask the server holds then.
+        answers = client.exchange(NOTIFY_MODEMSTATE)
+        return {value for code, value in answers if code == ANSWER_NOTIFY_MODEMSTATE}
+
+    try:
+        # loop:// reports CTS, DSR and carrier detect, and the first mask is 0xFF.
+        assert polled() == {b"\xb0"}
+        answers = client.exchange(SET_MODEMSTATE_MASK, b"\x10")
+        assert (ANSWER_MODEMSTATE_MASK, b"\x10") in answers
+        assert polled() == {b"\x10"}
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "attribute"),
+    [
+        (SET_LINESTATE_MASK, "linstate_mask"),
+        (SET_MODEMSTATE_MASK, "modemstate_mask"),
+    ],
+)
+def test_a_mask_command_leaves_the_manager_holding_the_mask(
+    code: int, attribute: str
+) -> None:
+    """Nothing on the wire shows the line state mask: pyserial's PortManager
+    stores it and uses it for nothing, so it is read off the manager. The
+    attribute names are pyserial's own."""
+    spec = importlib.util.spec_from_file_location("rfc2217_server", SERVER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    port = serial.serial_for_url("loop://")
+    try:
+        manager = module.AckingPortManager(port, Written())
+        b"".join(
+            manager.filter(
+                bytes([IAC, WILL, BINARY, IAC, DO, BINARY, IAC, WILL, COM_PORT])
+                + sb(code, b"\x2a")
+            )
+        )
+        assert getattr(manager, attribute) == 0x2A
+        b"".join(manager.filter(sb(code, b"\x01\x02")))
+        assert getattr(manager, attribute) == 0x01
+    finally:
+        port.close()
 
 
 # Data goes both ways once serialx has opened the server

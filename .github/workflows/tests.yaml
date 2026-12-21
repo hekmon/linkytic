@@ -7,6 +7,11 @@ on:
 jobs:
   tests:
     runs-on: "ubuntu-latest"
+    # A test that waits on Home Assistant's frozen clock never times out by
+    # itself, so a change that breaks the code under test can leave a test
+    # hanging instead of failing, and the job runs until GitHub's 6-hour
+    # default. The job takes 3 to 6 minutes.
+    timeout-minutes: 20
     steps:
       - uses: "actions/checkout@v4"
       - uses: "actions/setup-python@v5"

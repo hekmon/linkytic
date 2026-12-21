@@ -1,5 +1,5 @@
 """The link to the meter: its state, the watchdog, the attempts to open the port
-again, and the unload or Home Assistant's stop that ends them.
+again, and the unload, the failed setup or the stop that ends them.
 
 The entry is set up on the exclusive fake ports of tic_port: every attempt opens
 the port again, and a port stays locked until its transport is done. Time moves
@@ -14,9 +14,7 @@ import errno
 import logging
 import termios
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import (
-    ExitStack,
-)
+from contextlib import ExitStack, suppress
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -1342,6 +1340,69 @@ async def test_a_setup_that_ends_once_home_assistant_is_stopping_starts_no_super
     assert writes.entity_ids == []
     assert leftovers(hass, meter) == []
     assert not port.locked
+
+
+@pytest.mark.parametrize("state", ["link up", "attempt open", "waiting"])
+@pytest.mark.parametrize("failure", ["a platform cannot be set up", "cancelled"])
+async def test_a_setup_that_fails_ends_the_supervision_and_releases_the_port(
+    hass: HomeAssistant,
+    ports: LockingWorld,
+    freezer: FrozenDateTimeFactory,
+    failure: str,
+    state: str,
+):
+    """Home Assistant does not unload an entry whose setup failed, nor one whose setup
+    it cancelled for taking too long. A port left locked would make every later
+    setup fail."""
+    meter_found = hass.loop.create_future()
+    a_platform_fails = asyncio.Event()
+
+    async def forward_entry_setups(*args: Any) -> None:
+        meter_found.set_result(None)
+        await a_platform_fails.wait()
+        raise ImportError("a platform that cannot be imported")
+
+    with patch.object(
+        hass.config_entries, "async_forward_entry_setups", forward_entry_setups
+    ):
+        setting_up = asyncio.ensure_future(set_up(hass, ports))
+        await asyncio.wait(
+            {setting_up, meter_found}, return_when=asyncio.FIRST_COMPLETED
+        )
+        (entry,) = hass.config_entries.async_entries(DOMAIN)
+        port = ports.ports[PORT]
+        meter: LinkyMeter = entry.runtime_data
+        meter_frame = port.frame
+        assert port.locked and meter.is_link_up
+        if state != "link up":
+            port.frame = None
+            lose(port)
+            await advance(hass, freezer, 5)
+            assert port.locked and not meter.is_link_up
+        if state == "waiting":
+            await advance(hass, freezer, 10)
+            assert not port.locked
+        if failure == "cancelled":
+            setting_up.cancel()
+        else:
+            a_platform_fails.set()
+        await turns()
+        assert setting_up.done()
+        with suppress(asyncio.CancelledError):
+            await setting_up
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert not port.locked
+    assert leftovers(hass, meter) == []
+    opens = len(port.opens)
+    for _ in range(12):
+        await advance(hass, freezer, 5)
+        assert len(port.opens) == opens, "an attempt after the failed setup"
+
+    port.frame = meter_frame
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.is_link_up
 
 
 # ---------------------------------------------------------------------------

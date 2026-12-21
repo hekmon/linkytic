@@ -79,7 +79,15 @@ async def async_setup_entry(
     # created afterwards, and a link lost meanwhile is noticed at once.
     meter.start_link_supervision()
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        # A platform that cannot be imported, or a setup that Home Assistant cancels
+        # for taking too long. Home Assistant does not unload an entry whose setup did
+        # not succeed: the port would stay locked, and every later setup would fail,
+        # until Home Assistant restarts.
+        await meter.disconnect(Event("setup_failed"))
+        raise
 
     return True
 

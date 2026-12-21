@@ -52,12 +52,11 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-@pytest.fixture
-def server(socket_enabled: None) -> Iterator[tuple[subprocess.Popen[str], int]]:
-    """The server through its own entry point; stopped, and reaped, at the end."""
+def serving(command: list[str]) -> Iterator[tuple[subprocess.Popen[str], int]]:
+    """Run `command` on a free TCP port once it listens; stop and reap it at the end."""
     port = free_port()
     proc = subprocess.Popen(
-        [sys.executable, "-I", "-u", str(SERVER), "-p", str(port), "loop://"],
+        [sys.executable, "-I", "-u", *command, "-p", str(port), "loop://"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -82,6 +81,33 @@ def server(socket_enabled: None) -> Iterator[tuple[subprocess.Popen[str], int]]:
             proc.wait()
         assert proc.stdout is not None
         proc.stdout.close()
+
+
+@pytest.fixture
+def server(socket_enabled: None) -> Iterator[tuple[subprocess.Popen[str], int]]:
+    """The server through its own entry point; stopped, and reaped, at the end."""
+    yield from serving([str(SERVER)])
+
+
+# The same server, with the wall clock that pyserial's loop:// port reads
+# frozen. That port ends a timed read when time.time() passes a deadline, and
+# time.time() is not monotonic: a clock set back while the read waits makes it
+# wait for another time-out. A frozen clock is that, held for as long as the
+# server runs.
+FROZEN_WALL_CLOCK = """
+import runpy, sys, time, types
+import serial.urlhandler.protocol_loop as loop
+loop.time = types.SimpleNamespace(time=lambda: 0.0, sleep=time.sleep)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.fixture
+def server_on_a_frozen_wall_clock(
+    socket_enabled: None,
+) -> Iterator[tuple[subprocess.Popen[str], int]]:
+    yield from serving(["-c", FROZEN_WALL_CLOCK, str(SERVER)])
 
 
 def sb(code: int, value: bytes = b"") -> bytes:
@@ -442,3 +468,15 @@ async def test_serialx_opens_again_right_after_a_close(server) -> None:
         await close_serialx(transport)
     assert elapsed < OPEN_BUDGET
     assert protocol.buffer == b"second"
+
+
+async def test_serialx_opens_again_right_after_a_close_whatever_the_wall_clock_does(
+    server_on_a_frozen_wall_clock,
+) -> None:
+    """The server must not wait for its port's time-out to run out after a close."""
+    _, port = server_on_a_frozen_wall_clock
+    assert (
+        await echo_through_serialx(port, b"\x02first\xff\x03") == b"\x02first\xff\x03"
+    )
+    transport, _ = await open_with_serialx(port, Collect(1))
+    await close_serialx(transport)

@@ -128,6 +128,16 @@ class Redirector(object):
         self.log.debug('stopping')
         if self.alive:
             self.alive = False
+            # The reader thread may be blocked in a read that lasts up to the
+            # port's 3 s time-out, and the next client is not accepted before
+            # it ends. On pyserial's loop:// port that read ends on a wall
+            # clock deadline, so a clock set back makes it wait again, which
+            # takes the next client past its own time-out. Wake the read
+            # instead of waiting for it. Ports without cancel_read, such as
+            # socket://, keep the wait.
+            cancel_read = getattr(self.serial, 'cancel_read', None)
+            if cancel_read is not None:
+                cancel_read()
             self.thread_read.join()
             self.thread_poll.join()
 

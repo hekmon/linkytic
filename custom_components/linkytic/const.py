@@ -54,6 +54,17 @@ SHORT_FRAME_DETECTION_TAGS = ["ADIR1", "ADIR2", "ADIR3"]
 # only the serial number and these currents.
 SHORT_FRAME_CURRENT_TAGS = ["IINST1", "IINST2", "IINST3"]
 
+# Link supervision
+
+# Seconds without a stored frame after which the link is down. A historic frame
+# takes up to about 3 s to send, so this is about ten frames.
+LINK_WATCHDOG_TIMEOUT = 30
+# Seconds to wait before the first attempt to open the port again, then before
+# each next one, twice the wait before it up to the longest: quick after a USB
+# replug, gentle during a long network outage.
+RECONNECT_FIRST_WAIT = 5
+RECONNECT_LONGEST_WAIT = 60
+
 
 # Device identification
 

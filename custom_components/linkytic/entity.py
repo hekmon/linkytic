@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import cast
 
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
@@ -36,6 +38,36 @@ class LinkyTICEntity(Entity):
         """Init Linkytic entity."""
         self._meter = reader
         self._unrepresentable = False
+
+    @property
+    def available(self) -> bool:
+        """Return whether the entity is available: never while the link is down.
+
+        While the link is up, the entity's own update decides.
+        """
+        return self._meter.is_link_up and super().available
+
+    async def async_added_to_hass(self) -> None:
+        """Have the state written each time the link goes up or down."""
+        await super().async_added_to_hass()
+        # Home Assistant calls what this returns when it removes the entity, so a
+        # removed entity is not written. It never adds a disabled one.
+        self.async_on_remove(self._meter.register_link_callback(self._link_changed))
+
+    @callback
+    def _link_changed(self) -> None:
+        """Write the state, and so the availability, as soon as the link changes.
+
+        Home Assistant no longer polls an entity that real time pushes, and a
+        poll could come 30 seconds late anyway.
+        """
+        # The entity reads the last data again: it is empty once the link is
+        # down, and holds the frame that brought the link up. The serial link
+        # reads no data and has no update.
+        update: Callable[[], None] | None = getattr(self, "update", None)
+        if update is not None:
+            update()
+        self.async_write_ha_state()
 
     @property
     def device_info(self) -> DeviceInfo:

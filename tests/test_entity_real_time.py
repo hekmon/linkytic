@@ -406,6 +406,9 @@ async def test_an_entity_disabled_while_the_update_a_frame_asked_for_runs_is_not
 
 
 @pytest.mark.parametrize("real_time", [True, False], ids=["on", "off"])
+# Home Assistant polls 30 s after the last frame, when the link would go down for
+# want of a frame: here the link stays up longer, so that the poll shows the value.
+@patch("custom_components.linkytic.serial_reader.LINK_WATCHDOG_TIMEOUT", 3600)
 async def test_an_entity_whose_entity_id_the_user_changes_follows_the_frames_again(
     hass: HomeAssistant, world: FakeSerialWorld, real_time: bool
 ):

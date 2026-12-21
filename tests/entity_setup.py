@@ -7,6 +7,7 @@ protocol's data_received. Behaviour with real meters is not covered.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -120,8 +121,13 @@ async def let_home_assistant_poll(hass: HomeAssistant) -> None:
     Home Assistant then updates only the entities it polls: those whose
     should_poll is true.
     """
+    before = asyncio.all_tasks()
     async_fire_time_changed(hass, dt_util.utcnow() + SCAN_INTERVAL)
-    await hass.async_block_till_done(wait_background_tasks=True)
+    # Only the tasks this has started, which are the polls: a background task of the
+    # meter can go on for as long as the entry is set up.
+    if polls := asyncio.all_tasks() - before:
+        await asyncio.wait(polls)
+    await hass.async_block_till_done()
 
 
 def unique_id(suffix: str) -> str:

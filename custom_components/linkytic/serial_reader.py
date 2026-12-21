@@ -6,12 +6,13 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import serialx
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 
 from .const import (
     BYTESIZE,
@@ -24,12 +25,15 @@ from .const import (
     DID_TYPE,
     DID_TYPE_CODE,
     DID_YEAR,
+    LINK_WATCHDOG_TIMEOUT,
     MODE_HISTORIC_BAUD_RATE,
     MODE_HISTORIC_FIELD_SEPARATOR,
     MODE_STANDARD_BAUD_RATE,
     MODE_STANDARD_FIELD_SEPARATOR,
     OPTIONS_REALTIME,
     PARITY,
+    RECONNECT_FIRST_WAIT,
+    RECONNECT_LONGEST_WAIT,
     SETUP_SERIAL,
     SETUP_TICMODE,
     SHORT_FRAME_CURRENT_TAGS,
@@ -314,19 +318,25 @@ class TICProtocol(asyncio.Protocol):
         """
         if self._transport is None:
             return
-        closed = asyncio.ensure_future(self._transport.wait_closed())
-        cancelled = False
-        while not closed.done():
-            try:
-                await asyncio.shield(closed)
-            except asyncio.CancelledError:
-                # Each cancellation is shielded again: awaiting the task itself
-                # would let a second one cancel it, and the transport's own
-                # close-wait with it, which then stays cancelled for every later
-                # wait on this transport.
-                cancelled = True
-        if cancelled:
-            raise asyncio.CancelledError
+        await _wait_through_cancellations(
+            asyncio.ensure_future(self._transport.wait_closed())
+        )
+
+
+async def _wait_through_cancellations(future: asyncio.Future[Any]) -> None:
+    """Wait until `future` is done, then raise the caller's cancellation, if any."""
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            # Each cancellation is shielded again: awaiting the future itself
+            # would let a second one cancel it, and a transport's own close-wait
+            # with it, which then stays cancelled for every later wait on that
+            # transport.
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 class LinkyMeter:
@@ -347,7 +357,7 @@ class LinkyMeter:
         # only then: a frame dropped whole does not end it. A probe stores no
         # frame, so its mismatch stays pending.
         self._mismatch_logged = False
-        # Set once the connection has ended without the reader asking for it.
+        # Set once a connection has ended without the reader asking for it.
         self._lost = False
         # Set when the connection function returns the meter to its caller.
         self._returned = False
@@ -358,6 +368,18 @@ class LinkyMeter:
         self._mode_std: bool = False
         self._config: ConfigEntry | None = None
         self._hass: HomeAssistant | None = None
+
+        # The link to the meter is up from a stored frame on, until the connection is
+        # lost or no frame is stored for LINK_WATCHDOG_TIMEOUT seconds. One task, the
+        # supervision, changes it, has the entities written, and opens the port again.
+        # The rest of the reader only tells that task what happens on the connection,
+        # in order: None for a stored frame, or why the connection was lost.
+        self._link_up = False
+        self._link_callbacks: list[Callable[[], None]] = []
+        self._link_events: asyncio.Queue[str | None] = asyncio.Queue()
+        self._supervision: asyncio.Task[None] | None = None
+        # Set once disconnect begins: no frame is stored from then on.
+        self._disconnected = False
 
     @classmethod
     async def probe_serial_number(cls, port: str, mode: bool) -> str:
@@ -400,6 +422,22 @@ class LinkyMeter:
     async def _connect_and_wait_for_serial_number(self) -> str:
         """Coroutine for waiting for the serial number to be read by the reader thread."""
 
+        await self._open()
+        try:
+            serial_number = await asyncio.wait_for(
+                self._serial_number_read, timeout=CONNECTION_TIMEOUT
+            )
+        except BaseException:
+            # Whatever ends the wait, cancellation included, the port is released
+            # before the exception reaches the caller.
+            await self.disconnect(None)
+            raise
+        self._returned = True
+        return serial_number
+
+    async def _open(self) -> None:
+        """Open the port with the settings of the mode, for a new protocol."""
+
         dataset_type = StandardDataset if self._mode_std else HistoricDataset
         baudrate = (
             MODE_STANDARD_BAUD_RATE if self._mode_std else MODE_HISTORIC_BAUD_RATE
@@ -427,20 +465,28 @@ class LinkyMeter:
             stopbits=STOPBITS,
             exclusive=True,
         )
-        try:
-            serial_number = await asyncio.wait_for(
-                self._serial_number_read, timeout=CONNECTION_TIMEOUT
-            )
-        except BaseException:
-            # Whatever ends the wait, cancellation included, the port is released
-            # before the exception reaches the caller.
-            await self.disconnect(None)
-            raise
-        self._returned = True
-        return serial_number
 
     async def disconnect(self, event: object) -> None:
-        """Disconnect the meter, and wait until the port is released."""
+        """Disconnect the meter for good, and wait until the port is released.
+
+        This is a clean close. The supervision of the link ends first, wherever it
+        is: nothing opens the port again, and the link changes no more.
+        """
+        self._disconnected = True
+        try:
+            if self._supervision is not None:
+                self._supervision.cancel()
+                # The gathering is awaited, not the task: a task that ends cancelled
+                # would raise here as if the caller had been cancelled.
+                await _wait_through_cancellations(
+                    asyncio.gather(self._supervision, return_exceptions=True)
+                )
+        finally:
+            # Also when the caller is cancelled while it waits.
+            await self._release_port()
+
+    async def _release_port(self) -> None:
+        """Close the port the reader holds, if any, and wait until it is released."""
         self._connected.clear()
         if self._protocol:
             self._protocol.close()
@@ -465,6 +511,11 @@ class LinkyMeter:
     def is_connected(self) -> bool:
         """Return whether connection is active or not."""
         return self._connected.is_set()
+
+    @property
+    def is_link_up(self) -> bool:
+        """Return whether the link is up: a frame was stored, and no outage began since."""
+        return self._link_up
 
     @property
     def serial_number(self) -> str:
@@ -501,8 +552,172 @@ class LinkyMeter:
         self._update_callbacks[tag] = callback
 
     @callback
+    def register_link_callback(
+        self, link_callback: Callable[[], None]
+    ) -> CALLBACK_TYPE:
+        """Have `link_callback` called each time the link goes up or down.
+
+        Return the function that stops it.
+        """
+        self._link_callbacks.append(link_callback)
+
+        @callback
+        def remove() -> None:
+            with suppress(ValueError):
+                self._link_callbacks.remove(link_callback)
+
+        return remove
+
+    @callback
+    def start_link_supervision(self) -> None:
+        """Supervise the link from now on, until `disconnect`.
+
+        To be called before the entities are created. The supervision runs its first
+        step inside this call: an entity written in that step could have the entry
+        unloaded, and `disconnect` would not find the task that it has to end.
+        """
+        if self._disconnected:
+            # Home Assistant stopped during the setup: nothing would end the task.
+            return
+        assert self._hass is not None and self._config is not None
+        self._supervision = self._config.async_create_background_task(
+            self._hass, self._supervise_link(), f"{self.name}: supervision of the link"
+        )
+
+    async def _supervise_link(self) -> None:
+        """Keep the link state right, and open the port again each time the link is lost.
+
+        This goes on until it is cancelled, by `disconnect` or by Home Assistant's
+        stop. It cleans nothing up then, as another cancellation could cut that short:
+        `disconnect` waits for its end, then releases the port.
+        """
+        try:
+            while True:
+                reason = await self._until_the_link_is_lost()
+                self._clear_last_data()
+                # When no frame came, the connection is still open: a network peer
+                # that goes silent does not close it. The entities show the link down
+                # without waiting for the port's release, which can take time.
+                assert self._protocol is not None
+                self._connected.clear()
+                self._protocol.close()
+                _LOGGER.warning(
+                    "%s: the link to the meter is down, %s. Opening the port again",
+                    self.name,
+                    reason,
+                )
+                self._set_link(False)
+                await self._reconnect()
+                _LOGGER.info("%s: the link to the meter is back up", self.name)
+                self._set_link(True)
+        except Exception:
+            # The meter keeps the failed task, so nothing else would report it.
+            _LOGGER.exception(
+                "%s: an unexpected error happened, and the link to the meter is no "
+                "longer watched. Reload the entry to watch it again",
+                self.name,
+            )
+            # Nothing would take the link down later, whatever happens to the meter.
+            self._set_link(False)
+
+    async def _until_the_link_is_lost(self) -> str:
+        """Keep the link up as long as frames are stored. Return why it is lost."""
+        while True:
+            try:
+                loss = await self._next_event(LINK_WATCHDOG_TIMEOUT)
+            except TimeoutError:
+                return (
+                    "no frame from the meter could be read for "
+                    f"{LINK_WATCHDOG_TIMEOUT} seconds"
+                )
+            if loss is not None:
+                return loss
+            self._set_link(True)
+
+    async def _reconnect(self) -> None:
+        """Make attempts to open the port again, until one gives a stored frame."""
+        wait = RECONNECT_FIRST_WAIT
+        await asyncio.sleep(wait)
+        # The port closed when the link was lost may not be released yet.
+        await self._release_port()
+        while (failure := await self._attempt()) is not None:
+            # The next wait starts once the port of the failed attempt is released.
+            await self._release_port()
+            wait = min(2 * wait, RECONNECT_LONGEST_WAIT)
+            _LOGGER.debug(
+                "%s: the attempt to open the port again failed, %s. "
+                "Next attempt in %s seconds",
+                self.name,
+                failure,
+                wait,
+            )
+            await asyncio.sleep(wait)
+
+    async def _attempt(self) -> str | None:
+        """Open the port and wait for a stored frame. Return None, or why none came."""
+        try:
+            await self._open()
+        except Exception as err:
+            # Whatever the open raises, another attempt follows.
+            return f"the port could not be opened ({err!r})"
+        try:
+            # The time counts from the opening, however long that took.
+            return await self._next_event(CONNECTION_TIMEOUT)
+        except TimeoutError:
+            return (
+                "no frame from the meter could be read within "
+                f"{CONNECTION_TIMEOUT} seconds"
+            )
+
+    async def _next_event(self, timeout: float) -> str | None:
+        """Wait for what happens next on the connection.
+
+        Return None for a stored frame, or why the connection was lost. Raise
+        TimeoutError when neither happens within `timeout` seconds.
+        """
+        try:
+            async with asyncio.timeout(timeout):
+                return await self._link_events.get()
+        except TimeoutError:
+            # What happened in the same turn of the event loop as the time-out counts,
+            # and the time-out does not.
+            if self._link_events.empty():
+                raise
+            return self._link_events.get_nowait()
+
+    @callback
+    def _set_link(self, up: bool) -> None:
+        """Set the link state, and have the entities written when it changes.
+
+        Home Assistant runs what listens to an entity inside the write of its state.
+        An unload or a stop that begins there cancels the supervision, which takes
+        effect at the supervision's next wait: the other entities are written first.
+        """
+        if self._link_up is up:
+            return
+        self._link_up = up
+        for link_callback in list(self._link_callbacks):
+            if link_callback not in self._link_callbacks:
+                # Its entity was disabled or removed inside the write of another one.
+                continue
+            try:
+                link_callback()
+            except Exception:
+                # One entity must not keep the others from showing the link.
+                _LOGGER.exception("A callback of the link state raised")
+
+    @callback
+    def _clear_last_data(self) -> None:
+        """Forget the last data: none of it is served any more.
+
+        Nor do the frames that come after an outage merge into a burst before it.
+        """
+        self._values = {}
+        self._historic_short_frame_active = 0
+
+    @callback
     def on_connection_made(self) -> None:
-        """Callback for the reader when connection has been established (serial number read)."""
+        """Callback for the reader when the port opens."""
         _LOGGER.debug("Connection made to %s", self._path)
         self._connected.set()
 
@@ -514,12 +729,9 @@ class LinkyMeter:
     @callback
     def on_connection_lost(self, e: Exception | None) -> None:
         """Callback for the reader when the connection ended without being asked to."""
-        if self._lost:
-            return
         self._lost = True
         self._connected.clear()
-        # No stale value is served from now on.
-        self._values = {}
+        self._clear_last_data()
 
         if not self._returned:
             # Whoever waits for the serial number must not wait out the timeout.
@@ -532,9 +744,9 @@ class LinkyMeter:
                 )
             return
 
-        _LOGGER.warning("Connection to Linky meter has been lost: %s", e)
-        if self._hass and self._config:
-            self._hass.config_entries.async_schedule_reload(self._config.entry_id)
+        self._link_events.put_nowait(
+            "the connection was lost" + (f" ({e})" if e else "")
+        )
 
     @callback
     def frame_received(self, frame: list[Dataset]) -> None:
@@ -664,6 +876,11 @@ class LinkyMeter:
         # Prevent protocol from pushing data in probe mode
         if not self._config:
             return
+        if self._disconnected:
+            # The meter is closed for good, at an unload or when Home Assistant
+            # stops, and an attempt's port can still deliver a frame until it is
+            # released: no state may be written from then on.
+            return
         # forced ?
         realtime = self._config.options.get(OPTIONS_REALTIME, False)
 
@@ -690,6 +907,10 @@ class LinkyMeter:
             # Missing and new data to be updated
             calls = dict.fromkeys(self._values.keys() | new_values.keys(), realtime)
             self._values = new_values
+
+        # The frame is stored. The supervision is told before the tags are pushed, so
+        # that the link is up by the time the entities of these tags are written.
+        self._link_events.put_nowait(None)
 
         # The overpower alert is pushed whenever a frame carries it.
         if not self._mode_std and HISTORIC_OVERPOWER_TAG in new_values:

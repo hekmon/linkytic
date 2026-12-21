@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import itertools
@@ -960,8 +961,13 @@ async def retry_until_loaded(hass: HomeAssistant, entry: MockConfigEntry) -> Non
         for _ in range(12):
             if entry.state is ConfigEntryState.LOADED:
                 return
+            before = asyncio.all_tasks()
             async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=30))
-            await hass.async_block_till_done(wait_background_tasks=True)
+            # Only the tasks this has started, the retry among them: a background task
+            # of the meter can go on for as long as the entry is set up.
+            if started := asyncio.all_tasks() - before:
+                await asyncio.wait(started)
+            await hass.async_block_till_done()
 
 
 @pytest.mark.parametrize("failure", UNREADABLE, ids=str)

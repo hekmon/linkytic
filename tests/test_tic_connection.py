@@ -177,7 +177,7 @@ async def test_is_connected_follows_the_connection(world, hass, mode):
 
 @MODES
 @pytest.mark.parametrize("error", [OSError(errno.EIO, "unplugged"), None])
-async def test_a_loss_schedules_one_reload_and_clears_the_values(
+async def test_a_loss_schedules_no_reload_and_clears_the_values(
     world, hass, mode, error
 ):
     port = world.port(
@@ -195,14 +195,14 @@ async def test_a_loss_schedules_one_reload_and_clears_the_values(
     port.transports[0].lose(error)
 
     assert meter.is_connected is False
-    hass.config_entries.async_schedule_reload.assert_called_once_with(config.entry_id)
+    hass.config_entries.async_schedule_reload.assert_not_called()
     assert meter.get_value(tag) == (None, None)
     assert meter.get_value("ADCO" if mode == HIST else "ADSC") == (None, None)
 
     # Nothing more, whatever comes next.
     port.transports[0].lose(error)
     await meter.disconnect(None)
-    hass.config_entries.async_schedule_reload.assert_called_once()
+    hass.config_entries.async_schedule_reload.assert_not_called()
     assert meter.is_connected is False
 
 

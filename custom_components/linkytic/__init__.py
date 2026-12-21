@@ -65,8 +65,19 @@ async def async_setup_entry(
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, meter.disconnect)
     )
+    if hass.is_stopping:
+        # Home Assistant's stop began while the meter was connecting, so its stop
+        # event fired before the listener above existed. The meter is disconnected
+        # as that listener would have done: nothing of the supervision starts after
+        # the stop.
+        await meter.disconnect(Event(EVENT_HOMEASSISTANT_STOP))
 
     entry.runtime_data = meter
+
+    # From here on, the meter supervises the link: it takes the link down when it is
+    # lost, and opens the port again by itself, without a reload. The entities are
+    # created afterwards, and a link lost meanwhile is noticed at once.
+    meter.start_link_supervision()
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -77,10 +88,11 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: ConfigEntry[LinkyMeter]
 ) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        meter = entry.runtime_data
-        await meter.disconnect(Event("unload"))
-    return bool(unload_ok)
+    # The meter stops supervising the link and releases the port first: no attempt
+    # may start once the unload has begun, and the platforms may fail to unload,
+    # after which Home Assistant runs none of the entry's unload callbacks.
+    await entry.runtime_data.disconnect(Event("unload"))
+    return bool(await hass.config_entries.async_unload_platforms(entry, PLATFORMS))
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

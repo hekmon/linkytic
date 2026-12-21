@@ -96,6 +96,9 @@ class LockingWorld:
         url: str,
         **kwargs: Any,
     ) -> tuple[FakeTransport, asyncio.Protocol]:
+        # serialx makes the protocol before it connects, so an opening that fails
+        # leaves a protocol that never got a transport.
+        protocol = protocol_factory()
         port = self.ports.get(url)
         if port is None:
             raise FileNotFoundError(errno.ENOENT, "No such file or directory", url)
@@ -105,7 +108,6 @@ class LockingWorld:
         if kwargs.get("exclusive", True) and port.locked:
             raise OSError(errno.EBUSY, f"Serial port {url!r} is already locked")
         port.locked = True
-        protocol = protocol_factory()
         transport = FakeTransport(port, protocol, self.hold_release)
         port.transports.append(transport)
         protocol.connection_made(transport)  # type: ignore[arg-type]

@@ -29,14 +29,19 @@ SERVER = Path(__file__).parent.parent / "serialserver/usr/lib/serial/rfc2217_ser
 # serialx's open runs within this one time-out (its connect_timeout default).
 OPEN_BUDGET = 5.0
 
-# Every byte value once, with 0xFF, the telnet escape, in runs and at the ends.
+# Every byte value from 0 to 255, once and in order, then 0xFF, the telnet
+# escape, again in a run and as the last byte, around a frame-like text.
 PAYLOAD = bytes(range(256)) + b"\xff\xff\x02ADCO 012345678901 E\r\n\xff\x03\xff"
 
 IAC, SB, SE = 255, 250, 240
-WILL, WONT, DO, DONT = 251, 252, 253, 254
+WILL, DO = 251, 253
+# The four option commands, WILL, WON'T, DO and DON'T, each followed by one
+# option byte.
+OPTION_COMMANDS = range(251, 255)
 BINARY, COM_PORT = 0, 44
 
-# Client command codes (RFC 2217 section 3) and the server's answer codes.
+# Client command codes and the server's answer codes, from the table "Command
+# Names and Codes" at the start of RFC 2217, before its section 1.
 SET_BAUDRATE, SET_DATASIZE = 1, 2
 SET_LINESTATE_MASK, SET_MODEMSTATE_MASK = 10, 11
 NOTIFY_MODEMSTATE, NOTIFY_LINESTATE = 7, 6
@@ -147,7 +152,7 @@ class Telnet:
                 if byte == SB:
                     self._buffer = bytearray()
                     self._state = "sb"
-                elif byte in (WILL, WONT, DO, DONT):
+                elif byte in OPTION_COMMANDS:
                     self._command = byte
                     self._state = "option"
                 else:
@@ -240,13 +245,15 @@ class Collect(asyncio.Protocol):
             self.complete.set_result(None)
 
 
-async def open_with_serialx(port: int, protocol: asyncio.Protocol):
+async def open_with_serialx(
+    port: int, protocol: asyncio.Protocol, baudrate: int = 1200
+):
     """The integration's open, with its settings, against the server."""
     return await serialx.create_serial_connection(
         loop=asyncio.get_running_loop(),
         protocol_factory=lambda: protocol,
         url=f"rfc2217://127.0.0.1:{port}",
-        baudrate=1200,
+        baudrate=baudrate,
         byte_size=BYTESIZE,
         parity=PARITY,
         stopbits=STOPBITS,
@@ -280,11 +287,12 @@ async def echo_through_serialx(port: int, payload: bytes) -> bytes:
 # serialx opens the server
 
 
-async def test_serialx_opens_the_server(server) -> None:
+@pytest.mark.parametrize("baudrate", [1200, 9600])
+async def test_serialx_opens_the_server(server, baudrate: int) -> None:
     """serialx sends both mask commands and waits for an answer to each."""
     _, port = server
     started = time.monotonic()
-    transport, _ = await open_with_serialx(port, Collect(1))
+    transport, _ = await open_with_serialx(port, Collect(1), baudrate)
     elapsed = time.monotonic() - started
     await close_serialx(transport)
     assert elapsed < OPEN_BUDGET

@@ -20,8 +20,9 @@ import serial.rfc2217
 class AckingPortManager(serial.rfc2217.PortManager):
     """PortManager that also answers SET-LINESTATE-MASK and SET-MODEMSTATE-MASK.
 
-    RFC 2217 section 2 has the server acknowledge every command with the value
-    in effect. pyserial 3.5's PortManager stores the two masks and sends
+    RFC 2217 section 3, which holds these two commands, has the server
+    acknowledge each command with a confirmation of the command and the actual
+    value set. pyserial 3.5's PortManager stores the two masks and sends
     nothing, which pyserial's own client never notices because it never sends
     them. serialx sends both while it opens the port and waits for the answers,
     so it gave up after its 5 s time-out.

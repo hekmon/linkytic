@@ -43,16 +43,14 @@ async def test_every_entity_belongs_to_the_device_of_the_registration_number(
 
 
 @pytest.mark.parametrize("mode", [TICMODE_HISTORIC, TICMODE_STANDARD])
-async def test_the_serial_link_is_on_exactly_when_the_meter_is_connected(
+async def test_the_serial_link_is_on_exactly_when_the_link_is_up(
     hass: HomeAssistant, world: FakeSerialWorld, mode: str
 ):
     await setup_entry(hass, world, mode=mode)
 
-    with patch.object(
-        LinkyMeter, "is_connected", new_callable=PropertyMock
-    ) as connected:
+    with patch.object(LinkyMeter, "is_link_up", new_callable=PropertyMock) as up:
         for value, expected in ((False, "off"), (True, "on"), (False, "off")):
-            connected.return_value = value
+            up.return_value = value
             await poll(hass)
             assert state(hass, "binary_sensor", "serial_connectivity").state == expected
 

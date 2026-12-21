@@ -406,7 +406,7 @@ async def test_an_outage_starts_although_no_frame_was_stored_since_the_setup(
 async def test_a_connection_lost_while_the_entities_are_created_starts_an_outage(
     hass: HomeAssistant, ports: LockingWorld, freezer: FrozenDateTimeFactory, when: str
 ):
-    """The setup ends all the same, with the link down, and the first attempt
+    """The setup ends all the same, with the serial link off, and the first attempt
     comes 5 s after the loss: nothing waits for the watchdog, nor for a reload."""
     forward_entry_setups = hass.config_entries.async_forward_entry_setups
 
@@ -428,7 +428,7 @@ async def test_a_connection_lost_while_the_entities_are_created_starts_an_outage
     serial_link = entity_id(hass, "binary_sensor", "serial_connectivity")
     assert entry.state is ConfigEntryState.LOADED
     assert not entry.runtime_data.is_link_up
-    assert hass.states.get(serial_link).state == "unavailable"
+    assert hass.states.get(serial_link).state == "off"
 
     await advance(hass, freezer, 4)
     assert len(port.opens) == 1
@@ -1162,12 +1162,13 @@ async def test_an_end_that_begins_inside_a_write_of_the_link_leaves_nothing_behi
         pref_disable_polling=True,
     )
     meter: LinkyMeter = entry.runtime_data
+    serial_link = entity_id(hass, "binary_sensor", "serial_connectivity")
     up = {
         e.entity_id: hass.states.get(e.entity_id).state
         for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
         if not e.disabled
     }
-    down = dict.fromkeys(up, "unavailable")
+    down = dict.fromkeys(up, "unavailable") | {serial_link: "off"}
     if change == "up":
         lose(port)
         await settle(hass)
@@ -1538,7 +1539,7 @@ async def test_an_error_that_ends_the_supervision_is_logged(
 
     port.transports[-1].feed(frame(HIST, []))
     await settle(hass)
-    assert hass.states.get(serial_link).state == "unavailable"
+    assert hass.states.get(serial_link).state == "off"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert not port.locked
@@ -1576,6 +1577,53 @@ async def test_each_successful_attempt_starts_the_link_quality_again_at_100(
 # ---------------------------------------------------------------------------
 # The serial link and the other entities
 # ---------------------------------------------------------------------------
+
+
+@MODES
+@pytest.mark.parametrize("at_setup", ["up", "down"])
+async def test_the_serial_link_is_on_exactly_while_the_link_is_up(
+    hass: HomeAssistant,
+    ports: LockingWorld,
+    freezer: FrozenDateTimeFactory,
+    mode: str,
+    at_setup: str,
+):
+    """It stays available, and each change is written without a poll."""
+    meter_frame = frame(mode, [])
+    entry, port = await set_up(
+        hass,
+        ports,
+        mode,
+        first=meter_frame if at_setup == "up" else dropped(mode),
+        pref_disable_polling=True,
+    )
+    serial_link = entity_id(hass, "binary_sensor", "serial_connectivity")
+
+    def shown() -> str:
+        return hass.states.get(serial_link).state
+
+    assert shown() == ("on" if at_setup == "up" else "off")
+    if at_setup == "down":
+        port.transports[-1].feed(meter_frame)
+        await hass.async_block_till_done()
+        assert shown() == "on"
+
+    port.frame = None
+    lose(port)
+    await hass.async_block_till_done()
+    assert shown() == "off"
+    # A failed attempt leaves it off.
+    await advance(hass, freezer, 5)
+    await advance(hass, freezer, 10)
+    assert shown() == "off"
+    port.frame = meter_frame
+    await advance(hass, freezer, 10)
+    assert shown() == "on"
+    # The watchdog's expiry, then the attempt after it.
+    await advance(hass, freezer, 30)
+    assert shown() == "off"
+    await advance(hass, freezer, 5)
+    assert shown() == "on"
 
 
 @pytest.mark.parametrize("real_time", [False, True], ids=["polled", "pushed"])
@@ -1640,7 +1688,7 @@ async def test_the_other_entities_are_unavailable_while_the_link_is_down(
 
     lose(port)
     await hass.async_block_till_done()
-    assert hass.states.get(serial_link).state == "unavailable"
+    assert hass.states.get(serial_link).state == "off"
     assert {e: hass.states.get(e).state for e in others} == dict.fromkeys(
         others, "unavailable"
     )
@@ -1751,9 +1799,7 @@ async def test_an_entity_changed_inside_the_write_of_another_one_before_its_turn
     if what == "device disabled":
         assert hass.states.get(serial_link) is hass.states.get(base) is None
     else:
-        assert hass.states.get(serial_link).state == (
-            "on" if change == "up" else "unavailable"
-        )
+        assert hass.states.get(serial_link).state == ("on" if change == "up" else "off")
         shown = hass.states.get(base).state
         assert shown == ("124" if change == "up" else "unavailable")
     # asyncio reports each move of the clock as a slow step.

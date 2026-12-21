@@ -135,9 +135,14 @@ class SerialConnectivity(LinkyTICEntity, BinarySensorEntity):
         self._attr_unique_id = slugify(f"{meter.serial_number}_serial_connectivity")
 
     @property
+    def available(self) -> bool:
+        """Return True: the serial link shows the link down, as off."""
+        return True
+
+    @property
     def is_on(self) -> bool:
-        """Value of the sensor."""
-        return self._meter.is_connected
+        """Return whether the link is up."""
+        return self._meter.is_link_up
 
 
 class StatusRegisterBinarySensor(LinkyTICEntity, BinarySensorEntity):

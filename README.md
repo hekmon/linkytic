@@ -11,7 +11,7 @@ Cette intégration pour Home Assistant ajoute le support des Linky au travers de
 
 ## Matériel supporté 📠
 
-L'intégration repose sur le module [serialx](https://puddly.github.io/serialx/) pour le transport des données. Tout matériel capable d'interfacer la lisaison TIC vers un flux de donnée numérique série est supporté.
+L'intégration repose sur le module [serialx](https://puddly.github.io/serialx/) pour le transport des données. Tout matériel capable d'interfacer la liaison TIC vers un flux de données numérique série est supporté.
 
 Voici une liste (non-exhaustive) de module TIC/série testé par la communauté :
 
@@ -113,6 +113,8 @@ Des retours de log en `DEBUG` pendant l'émission de trames courtes sont nécess
 
 Une beta est actuellement en cours pour la future v3 supportant le mode standard, vous la trouverez dans les [releases](https://github.com/hekmon/linkytic/releases). N'hésitez pas à faire vos retours dans [#19](https://github.com/hekmon/linkytic/pull/19) afin d'accélére la sortie de beta du mode standard ! Si vous rencontrez un bug, vous pouvez aussi ouvrir une [issue](https://github.com/hekmon/linkytic/issues).
 
+<a id="installation"></a>
+
 ## Installation ⚙️
 
 La configuration standard ou historique du compteur peut être vérifiée en naviguant dans l'interface du Linky jusqu'à la page `MODE TIC`.
@@ -172,6 +174,8 @@ cat /dev/ttyUSB0
 Vous devriez voir défiler les informations du TIC.
 
 ### Téléchargement
+
+Version minimale de Home Assistant : 2026.11.1.
 
 Choississez l'une des 2 méthodes.
 
@@ -239,7 +243,7 @@ python -m homeassistant -c .config
 python ./script/tic_emulator.py hist --tty /tmp/ttyHIST -s 012345678910 --threephase
 ```
 
-L'interface HA est ensuite disponible sur [localhost:8123](localhost:8123).
+L'interface HA est ensuite disponible sur [localhost:8123](http://localhost:8123).
 
 ### Architecture
 

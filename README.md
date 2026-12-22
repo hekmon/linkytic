@@ -271,16 +271,33 @@ Redémarrez votre Home Assistant !
 
 ### Activation et configuration dans Home Assistant
 
-Une fois Home Assistant redémarré, allez dans: `Paramètres -> Appareils et services -> Ajouter une intégration`. Dans la fenêtre modale qui s'ouvre, cherchez `linky` et sélectionnez l'intégration s'appelant `Linky TIC` dans la liste (une petite icône d'un carton ouvert avec un texte de survol indiquant `Fourni par une extension personnalisée` devrait se trouver sur la droite).
+Une fois Home Assistant redémarré, allez dans: `Paramètres -> Appareils et services -> Ajouter une intégration`. Dans la fenêtre modale qui s'ouvre, cherchez `linky` et sélectionnez l'intégration s'appelant `Linky TIC` dans la liste (une petite icône d'un carton ouvert avec un texte de survol indiquant `Intégration personnalisée` devrait se trouver sur la droite).
 
-Vous devriez passer sur le formulaire d'installation vous présentant les 3 champs suivants:
+Vous devriez passer sur le formulaire d'installation vous présentant les 4 champs suivants, dans cet ordre :
 
-- `Chemin/Adresse vers le périphérique série` Ici renseignez le chemin de votre périphérique USB testé précédement. Le champ est rempli par default avec la valeur `/dev/ttyUSB0`: Il ne s'agit pas d'une auto détection mais simplement de la valeure la plus probable dans 99% des installations. Il est aussi possible d'utiliser toute URL supporté par [serialx](https://puddly.github.io/serialx/), ce qui peut s'avérer utile si le port série est connecté sur un appareil distant (support RFC2217, TCP, ESPHome).
-- `Mode TIC` Choississez entre `Standard` et `Historique`. Plus de détails sur ces 2 modes en début de ce document.
-- `Triphasé` À cocher si votre compteur est un compteur... triphasé.
-- `Producteur` Si vous avez un abonnement producteur, uniquement en mode standard.
+- `Chemin/Adresse vers le périphérique série` Ici renseignez le chemin de votre périphérique USB testé précédement. Le champ est rempli par default avec la valeur `/dev/ttyUSB0`: Il ne s'agit pas d'une auto détection mais simplement d'une valeur courante. Il est aussi possible d'utiliser une URL supportée par [serialx](https://puddly.github.io/serialx/), ce qui peut s'avérer utile si le port série est connecté sur un appareil distant (voir « Formes de port acceptées » ci-dessous).
+- `Mode TIC` Choississez entre `Historique` (valeur par défaut) et `Standard`. Il doit correspondre au mode actuel de votre compteur (voir « Mode TIC du compteur »). Plus de détails sur ces 2 modes en début de ce document.
+- `Mode producteur (seulement pour le mode standard)` À cocher si vous avez un abonnement producteur. Décochée par défaut. Elle n'a d'effet qu'en mode standard.
+- `Triphasé` À cocher si votre compteur est un compteur... triphasé. Décochée par défaut.
 
-Validez et patientez pendant le temps du test. Celui-ci va tenter d'ouvrir une connection série sur le périphérique désigné et d'y lire au moins une ligne. En cas d'erreur, celle-ci vous sera retourné à l'écran de configuration. Sinon, votre nouvelle intégration est prête et disponible dans la liste des intégrations de la page où vous vous trouvez.
+#### Formes de port acceptées
+
+- Un chemin de périphérique : `/dev/ttyUSB0`.
+- Une URL réseau, dont l'hôte et le port sont tous deux obligatoires pour les trois premières :
+  - `socket://192.168.1.10:2000`
+  - `tcp://192.168.1.10:2000`
+  - `rfc2217://192.168.1.10:2217`
+  - `esphome://192.168.1.20/nom-du-port` : cette forme nécessite le paquet Python `aioesphomeapi`. Sans lui, le formulaire affiche l'erreur `cannot_connect`.
+
+#### Validation et erreurs
+
+Validez et patientez pendant le temps du test. Celui-ci va tenter d'ouvrir le port désigné (l'ouverture d'un port réseau peut prendre son propre temps), puis, une fois le port ouvert, attendre jusqu'à 10 secondes que le compteur envoie un numéro de série valide (12 chiffres). En cas d'erreur, celle-ci vous sera retourné à l'écran de configuration avec l'un des messages suivants. Sinon, votre nouvelle intégration est prête et disponible dans la liste des intégrations de la page où vous vous trouvez.
+
+- `cannot_connect`, « Erreur de connexion (vérifiez les logs) » : le port n'a pas pu être ouvert. Par exemple, le chemin n'existe pas, l'accès est refusé, ou l'hôte réseau refuse la connexion.
+- `cannot_read`, « La connexion série a été ouverte avec succès mais une erreur est survenue pendant la lecture (vérifiez les logs) » : aucun numéro de série valide n'est arrivé dans les 10 secondes qui suivent l'ouverture, ou l'ouverture d'un port réseau a expiré. Par exemple, le module n'est pas relié au compteur, le compteur est dans l'autre mode TIC, ou l'hôte accepte la connexion mais n'envoie rien. Un hôte réseau injoignable peut donner `cannot_connect` ou `cannot_read`, selon ce que le système sait de lui à ce moment.
+- `unknown`, « Erreur inattendue » : toute autre erreur. L'erreur est détaillée dans les logs.
+- `already_configured`, « Le périphérique est déjà configuré » (le formulaire s'arrête) : un compteur de même numéro de série est déjà configuré, quel que soit son port.
+- `already_in_progress`, « La configuration est déjà en cours. Veuillez terminer la configuration actuelle avant de recommencer. » (le formulaire s'arrête) : un autre formulaire est ouvert en même temps pour le même compteur.
 
 Pour ceux intéressé par le mode "temps réel", localisez l'intégration Linky TIC dans les tuiles de la page et cliquez sur `Configurer`.
 

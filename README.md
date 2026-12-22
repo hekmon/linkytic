@@ -179,6 +179,22 @@ En plus des champs ci-dessus, quand la case `Mode producteur (seulement pour le 
 - `CCAIN` Point n de la courbe de charge active injectée
 - `CCAIN-1` Point n-1 de la courbe de charge active injectée
 
+### Liaison perdue ou silencieuse
+
+Après une perte de la connexion (le périphérique disparaît, ou le pair réseau ferme la connexion) ou après 30 secondes sans trame valide du compteur configuré :
+
+- le capteur binaire « Connectivité du lien série » passe à « Déconnecté » (`off` dans une automatisation, comme « Connecté » est `on`), et toutes les autres entités deviennent indisponibles, l'indicateur de qualité de liaison compris ;
+- un seul avertissement est écrit dans les logs, qui dit pourquoi : connexion perdue, ou 30 secondes sans trame ;
+- l'intégration ferme le port et le rouvre d'elle-même, sans recharger l'entrée : la première tentative a lieu 5 secondes après, puis chaque attente est le double de la précédente, comptée depuis la fin de la tentative précédente, jusqu'à 60 secondes. Les tentatives continuent jusqu'à ce que l'une réussisse ou que l'intégration cesse de surveiller la liaison (par exemple quand l'entrée est déchargée ou que Home Assistant s'arrête) ;
+- à la prochaine trame valide du compteur configuré, le capteur repasse à « Connecté », l'indicateur de qualité de liaison et les entités dont la valeur figure dans cette trame redeviennent disponibles et affichent leur valeur, et un message d'information est écrit dans les logs. Si des trames d'un autre compteur sont arrivées entre-temps, un second message d'information est écrit. Par défaut, les logs de Home Assistant ne gardent que les avertissements et les erreurs : ces messages n'y figurent qu'à partir du niveau `info`.
+
+Quand le port ne peut pas être ouvert au démarrage de l'entrée, Home Assistant réessaie le démarrage, et le capteur « Connectivité du lien série » est indisponible, et non « Déconnecté ».
+
+### Un autre compteur sur le port
+
+- Quand l'intégration fonctionne et que des trames d'un autre compteur arrivent (numéro de série différent), elles sont ignorées : les valeurs restent celles d'avant. Un seul avertissement est écrit dans les logs, qui invite à vérifier le câblage de la liaison TIC et le port série configuré. Il n'est répété qu'après qu'une trame du compteur attendu a de nouveau été enregistrée. Si aucune trame du compteur configuré n'arrive pendant 30 secondes, ce qui est décrit dans « Liaison perdue ou silencieuse » s'applique : les valeurs d'avant disparaissent alors.
+- Quand, au démarrage de l'entrée, le compteur lu n'est pas celui qui a été configuré, l'entrée échoue avec une erreur, écrite dans les logs, et Home Assistant ne la réessaie pas : elle reste en erreur jusqu'à ce que vous la rechargiez ou la supprimiez (un redémarrage de Home Assistant configure l'entrée de nouveau).
+
 <a id="installation"></a>
 
 ## Installation ⚙️

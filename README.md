@@ -11,7 +11,7 @@ Cette intégration pour Home Assistant ajoute le support des Linky au travers de
 
 ## Matériel supporté 📠
 
-L'intégration repose sur le module [serialx](https://puddly.github.io/serialx/) pour le transport des données. Tout matériel capable d'interfacer la liaison TIC vers un flux de données numérique série est supporté.
+L'intégration repose sur le module [serialx](https://puddly.github.io/serialx/) pour le transport des données. Tout matériel capable d'interfacer la liaison TIC vers un flux de données numérique série peut être utilisé : l'intégration lit le TIC sur tout port que serialx sait ouvrir. Les tests n'utilisent aucun matériel réel (voir « Limites connues »).
 
 Voici une liste (non-exhaustive) de module TIC/série testé par la communauté :
 
@@ -23,11 +23,11 @@ Voici une liste (non-exhaustive) de module TIC/série testé par la communauté 
 - [Teleinfo ADTEK](https://doc.eedomus.com/view/T%C3%A9l%C3%A9info_USB_ADTEK) attention cependant [le baudrate ne semble pas standard](https://github.com/hekmon/linkytic/issues/40).
 - et certainement bien d'autres !
 
-🛜 En plus du matériel connecté directement à votre serveur, serialx supporte de nombreux transports séries à distance tels que `TCP`, `RFC2217` et `ESPHome`. Le dossier [serialserver](./serialserver) montre un exemple de retransmission série sur TCP/IP.
+🛜 En plus du matériel connecté directement à votre serveur, serialx supporte de nombreux transports séries à distance tels que `TCP`, `RFC2217` et `ESPHome`. Le dossier [serialserver](./serialserver) montre un exemple de retransmission série sur TCP/IP. Ces transports à distance ne sont pas testés avec du matériel réel (voir « Limites connues »).
 
 ⚠️ Cette intégration n'est **pas** comptatible avec les modules Zigbee ! ⚠️
 
-Théoriquement cette intégration est compatible avec les compteurs pré Linky qui possèdent un module TIC en choisissant le mode historique. Mais n'en ayant aucun dans mon entourage, je n'ai pas pu le vérifier (voir « Compteurs « Bleu » : sortie en veille »).
+Théoriquement cette intégration est compatible avec les compteurs pré Linky qui possèdent un module TIC en choisissant le mode historique. Mais n'en ayant aucun dans mon entourage, je n'ai pas pu le vérifier (voir « Compteurs « Bleu » : sortie en veille » et « Limites connues »).
 
 ## Informations remontées 🚀
 
@@ -305,6 +305,8 @@ Vous devriez passer sur le formulaire d'installation vous présentant les 4 cham
   - `rfc2217://192.168.1.10:2217`
   - `esphome://192.168.1.20/nom-du-port` : cette forme nécessite le paquet Python `aioesphomeapi`. Sans lui, le formulaire affiche l'erreur `cannot_connect`.
 
+Les formes réseau ne sont pas testées avec du matériel réel (voir « Limites connues »).
+
 #### Validation et erreurs
 
 Validez et patientez pendant le temps du test. Celui-ci va tenter d'ouvrir le port désigné (l'ouverture d'un port réseau peut prendre son propre temps), puis, une fois le port ouvert, attendre jusqu'à 10 secondes que le compteur envoie un numéro de série valide (12 chiffres). En cas d'erreur, celle-ci vous sera retourné à l'écran de configuration avec l'un des messages suivants. Sinon, votre nouvelle intégration est prête et disponible dans la liste des intégrations de la page où vous vous trouvez.
@@ -316,6 +318,61 @@ Validez et patientez pendant le temps du test. Celui-ci va tenter d'ouvrir le po
 - `already_in_progress`, « La configuration est déjà en cours. Veuillez terminer la configuration actuelle avant de recommencer. » (le formulaire s'arrête) : un autre formulaire est ouvert en même temps pour le même compteur.
 
 Pour ceux intéressé par le mode "temps réel", localisez l'intégration Linky TIC dans les tuiles de la page et cliquez sur `Configurer`.
+
+## Limites connues
+
+Ce qui n'est pas garanti, en plus de ce qui précède.
+
+### Ce qui est vérifié, et ce qui ne l'est pas
+
+- Les tests ont été exécutés sur Home Assistant 2026.11.1 et serialx 1.15.1 seulement : les autres versions ne sont pas vérifiées.
+- Les compteurs réels, les adaptateurs réels et les transports réseau (`socket://`, `tcp://`, `rfc2217://`, `esphome://`) ne sont pas vérifiés : les tests utilisent des ports série simulés et les captures du dépôt.
+
+### Mise à jour depuis une version v2
+
+- Les installations en YAML (domaine `lixeeticdin`) ne sont pas migrées : le compteur se configure comme un nouveau compteur, comme avec la v2.
+- Tant que le compteur n'est pas lisible, l'entrée n'est pas migrée et ses entités restent indisponibles, pendant que Home Assistant réessaie.
+- Un retour à une version antérieure puis un nouveau passage à la v3 ne sont pas couverts : les registres modifiés par le retour en arrière ne sont pas vérifiés.
+- La migration lie l'entrée au compteur qui répond, sans le comparer à celui d'origine. Sur une installation laissée à moitié migrée dont le compteur a été remplacé entre deux tentatives, les entités déjà renommées gardent des identifiants construits sur l'ancien numéro de série, et les entités v3 de ces mesures démarrent sans historique.
+- Si vous lisez le compteur par le script RFC 2217 du dossier [serialserver](./serialserver) sur une autre machine, copiez le nouveau script sur cette machine et redémarrez son service : la v3 ne peut pas lire le compteur à travers l'ancien.
+- Les titres des entrées ne sont pas migrés : un titre de la v2 reste le chemin tel qu'il a été saisi.
+- Un appareil enregistré par les versions v2.0.0-beta1 à v2.0.5, identifié par l'identifiant de l'entrée, est laissé en place : la v3 rattache les entités à un appareil identifié par le matricule du compteur.
+- Quand deux entrées existent pour un même compteur, la plus ancienne ou la seconde n'est pas garantie et doit être supprimée. C'est le cas quand le compteur est ajouté de nouveau avec la v3 alors qu'une ancienne entrée attend sa migration, ou quand il a été ajouté deux fois avec la v2 par deux chemins (par exemple `/dev/ttyUSB0` et son alias `by-id`), ou encore pour deux compteurs dont les numéros de série ne diffèrent que par la casse ou la ponctuation (aucun vrai compteur n'en envoie).
+- Une entrée dont le mode TIC mémorisé ne correspond plus au compteur n'est jamais migrée : Home Assistant réessaie indéfiniment. Elle ne se corrige qu'en la supprimant puis en ajoutant de nouveau le compteur, ce qui démarre un nouvel historique.
+- Une installation dont le port mémorisé est une URL que seul pyserial connaît (`spy://`, `hwgrep://`, `alt://`…) n'est jamais migrée : Home Assistant réessaie indéfiniment. Ajoutez de nouveau le compteur avec un chemin de périphérique.
+- Les entités que vous aviez supprimées avant la mise à jour réapparaissent : la migration ne voit pas les entrées supprimées.
+- Un arrêt brutal entre la sauvegarde de l'entrée et celle du registre, peu après une migration, peut faire perdre le lien avec l'historique (Home Assistant sauvegarde le registre jusqu'à environ 3 minutes après l'entrée).
+- Avec deux formulaires ouverts en même temps pour un même compteur, le second se termine par une erreur. Il n'y a jamais deux entrées.
+- Ajouter un compteur dont l'entrée est chargée sur le même port série affiche `cannot_connect` et non `already_configured`, tant que l'intégration garde le port ouvert, ce qui est presque toujours le cas : le port est verrouillé, et le numéro de série ne peut pas être lu. Pendant une coupure, tant que l'intégration ne tient pas le port (pendant l'attente avant la première tentative, puis entre deux tentatives pour le rouvrir, voir « Liaison perdue ou silencieuse »), le formulaire affiche `already_configured`, `cannot_read` quand le compteur ne dit rien, ou `cannot_connect` quand le port ne s'ouvre pas. Un port réseau n'est jamais verrouillé par l'intégration.
+
+### Entités
+
+- `EASF10` n'est pas exposé : c'est la seule étiquette des tables de la spécification que la v3 n'expose pas.
+- Les noms des entités sont traduits : dans un Home Assistant en anglais, ils sont en anglais, là où la v2 les écrivait en français. Les identifiants d'entité (`entity_id`) sont conservés.
+- Le comportement avec des compteurs d'avant Linky (mode historique) n'est pas vérifié. Par exemple, `IMAX` est une constante sur un Linky (90 A, ou 60 A par phase) mais un vrai maximum sur les anciens compteurs, et leur spécification donne `PMAX` en W là où la v3 garde des VA.
+- Les installations de la v2.0.x en mode standard avaient un appareil identifié par `("linkytic", None)` : la v3 crée pour elles un nouvel appareil.
+- `PEJP` affiche la valeur du compteur sous forme de texte (« 30 »), sans l'unité que la spécification du mode historique donne, qui est la minute.
+
+### Lecture du TIC
+
+- Sur une liaison bruitée, une trame qui contient un groupe d'information invalide est écartée en entier : les valeurs affichées peuvent avoir une ou plusieurs trames de retard, et beaucoup sur une liaison très bruitée. L'indicateur de qualité de liaison compte les groupes et non les trames : avec un groupe invalide dans chaque trame, aucune trame n'est enregistrée alors qu'il affiche encore environ 85 à 97 %, pendant 30 secondes au plus : il devient ensuite indisponible, comme les autres entités.
+- Un délai dépassé à l'ouverture d'un port réseau est la même erreur que l'absence de numéro de série lu : le formulaire l'affiche comme `cannot_read`.
+- Un numéro de série corrompu d'une façon que la somme de contrôle ne détecte pas est pris pour celui d'un autre compteur : un avertissement sur le câblage de la liaison TIC est écrit dans les logs.
+- Avec la bibliothèque C de Debian (Home Assistant Core dans un environnement Python sous Debian, Ubuntu ou Raspberry Pi OS), un port dont le pilote ne sait pas faire 7 bits de données avec parité paire (7E1) ne se rouvre pas après sa première ouverture depuis que le périphérique est apparu (au démarrage du système, ou quand le périphérique a été branché), avec `OSError: [Errno 22] Invalid argument`. Les ports qui ne savent pas faire 7E1 comprennent, par exemple, l'UART mini du Raspberry Pi, les CP2101 et les UART SBSA. Les ports qui gardent 7E1, comme FTDI, CP2102 et suivants, CH341, PL2303, CDC-ACM et PL011, ne sont pas concernés, et Home Assistant OS, Supervised et Container (qui utilisent musl) non plus : utilisez un port capable de 7E1. L'échec de la réouverture a été mesuré sur des PTY Linux, pas sur de vrais ports. Les listes de pilotes ci-dessus viennent du code source du noyau Linux et ne sont pas vérifiées sur de vrais ports.
+- Une entrée dont le compteur change de mode TIC ne lit plus son compteur (voir « Mode TIC du compteur »).
+
+### Reconnexion
+
+- L'intégration ne rouvre que le chemin configuré : un adaptateur USB qui revient sous un autre chemin de périphérique n'est pas retrouvé. Un chemin `/dev/serial/by-id/` reste le même après un débranchement. Non vérifié sur du matériel réel.
+- Sur une liaison bruitée où la plupart des trames sont écartées, la surveillance de 30 secondes peut couper la liaison : le port est fermé puis rouvert, et l'historique montre alors des trous. La fréquence de ces coupures sur une liaison réelle n'est pas vérifiée.
+- Avec la bibliothèque C de Debian et un port dont le pilote ne sait pas faire 7 bits de données avec parité paire (voir « Lecture du TIC »), chaque nouvelle ouverture du port échoue tant que le périphérique reste branché, y compris les réouvertures que l'intégration fait d'elle-même après 30 secondes sans trame valide (voir « Liaison perdue ou silencieuse ») : la liaison reste coupée. La liaison revient quand le périphérique est débranché puis rebranché, ou quand le système redémarre. Un port intégré à la carte, comme l'UART mini du Raspberry Pi ou un UART SBSA, ne peut pas être débranché, et un redémarrage du système le rétablit. Ces deux affirmations viennent de la lecture du code des pilotes de Linux et ne sont pas vérifiées sur du matériel. Le blocage des ouvertures et le retour de la liaison ont été mesurés sur des PTY Linux, pas sur un adaptateur qui ne sait pas faire 7E1.
+
+### Si vous avez utilisé une préversion de la v3 (beta, rc0)
+
+- Sur certaines installations, certaines entités démarrent sans historique.
+- Sur certaines installations laissées à moitié migrées par rc0, ou dont le compteur a été remplacé entre deux betas, l'historique de `SINSTS`, `SMAXSN` et `SMAXSN-1` suit d'autres entités que la règle générale ne le donne.
+- Les installations créées ou migrées par rc0 ne sont pas migrées de nouveau.
+- Chaque entité dont la classe d'état est supprimée (`SMAXSN1` à `SMAXSN3`, `SMAXSN1-1` à `SMAXSN3-1` et `UMOY1` à `UMOY3`) peut faire apparaître une fois un problème de réparation dans Home Assistant, qui signale la classe d'état supprimée. Non vérifié dans un Home Assistant en marche.
 
 ## Développement
 

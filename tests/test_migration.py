@@ -175,6 +175,7 @@ async def make_install(
 
 
 def make_readable(world: FakeSerialWorld, install: Install, path: str) -> None:
+    world.reader_accepts(install.serial_number)
     world.add_meter(path, install.serial_number, install.mode, frame_tags(install))
 
 
@@ -841,6 +842,7 @@ async def test_user_step_aborts_for_a_meter_whose_entry_came_from_migration(
     entry, _, expected_device = await make_install(hass, world, install)
     await setup_entry(hass, entry)
     assert entry.version == 2
+    world.reader_accepts(install.serial_number)
     world.add_meter("/dev/ttyUSB7", install.serial_number, TICMODE_HISTORIC)
 
     result = await hass.config_entries.flow.async_init(

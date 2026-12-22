@@ -26,5 +26,6 @@ def world() -> Iterator[FakeSerialWorld]:
         ),
         patch("homeassistant.components.usb.get_serial_by_id", fake.get_serial_by_id),
         patch("custom_components.linkytic.serial_reader.CONNECTION_TIMEOUT", 0.2),
+        fake.stubs,
     ):
         yield fake

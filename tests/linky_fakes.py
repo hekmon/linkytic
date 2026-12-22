@@ -10,10 +10,14 @@ is not covered.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import patch
 
+from custom_components.linkytic import serial_reader
 from custom_components.linkytic.const import (
     MODE_HISTORIC_BAUD_RATE,
     MODE_HISTORIC_FIELD_SEPARATOR,
@@ -73,6 +77,12 @@ class FakeTransport:
     def is_closing(self) -> bool:
         return self.closed
 
+    async def wait_closed(self) -> None:
+        """Return once close() has told the protocol the connection is lost."""
+        assert self.closed, "wait_closed() is only expected after close()"
+        # close() queued connection_lost with call_soon, ahead of this task.
+        await asyncio.sleep(0)
+
 
 @dataclass
 class FakePort:
@@ -91,6 +101,7 @@ class FakeSerialWorld:
     by_id: dict[str, str] = field(default_factory=dict)
     transports: list[FakeTransport] = field(default_factory=list)
     opened: list[tuple[str, int]] = field(default_factory=list)
+    stubs: ExitStack = field(default_factory=ExitStack)
 
     def add_meter(
         self,
@@ -111,6 +122,24 @@ class FakeSerialWorld:
     def add_unopenable(self, path: str, error: BaseException) -> None:
         """A port whose opening raises `error`."""
         self.ports[path] = FakePort(error=error)
+
+    def reader_accepts(self, serial_number: str) -> None:
+        """Stub the reader's serial number check, for this test, to also accept this one.
+
+        The reader accepts only 12 digits. A test whose purpose is another form of
+        serial number calls this, so that the code under test still sees that
+        string. The fixture that made the world undoes it at the test's end.
+        """
+        if re.fullmatch("[0-9]{12}", serial_number):
+            return
+        accepted = serial_reader._SERIAL_NUMBER
+        self.stubs.enter_context(
+            patch.object(
+                serial_reader,
+                "_SERIAL_NUMBER",
+                re.compile(f"{accepted.pattern}|{re.escape(serial_number)}"),
+            )
+        )
 
     def remove(self, path: str) -> None:
         self.ports.pop(path, None)

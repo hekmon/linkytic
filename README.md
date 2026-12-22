@@ -27,7 +27,7 @@ Voici une liste (non-exhaustive) de module TIC/série testé par la communauté 
 
 ⚠️ Cette intégration n'est **pas** comptatible avec les modules Zigbee ! ⚠️
 
-Théoriquement cette intégration est compatible avec les compteurs pré Linky qui possèdent un module TIC en choisissant le mode historique. Mais n'en ayant aucun dans mon entourage, je n'ai pas pu le vérifier.
+Théoriquement cette intégration est compatible avec les compteurs pré Linky qui possèdent un module TIC en choisissant le mode historique. Mais n'en ayant aucun dans mon entourage, je n'ai pas pu le vérifier (voir « Compteurs « Bleu » : sortie en veille »).
 
 ## Informations remontées 🚀
 
@@ -35,14 +35,23 @@ Cette intégration va lire de manière continue les informations envoyées sur l
 
 Cependant, certaines sondes peuvent avoir de la valeur dans leur "instantanéité" (relative). Pour cela, l'intégration possède une option "temps réel" qui peut être activée. Celle-ci ne passera pas toutes les sondes en temps réel mais seulement celles pour qui cela peut avoir du sens (voir ci-dessous). Cette option temps réel notifiera Home Assistant qu'une nouvelle valeure est prête à être lue et lui demandera de venir la lire (et l'enregistrer) au plus vite à la différence des autres sondes dont les valeurs sont récupérées par Home Assistant, à son rythme.
 
+L'option s'appelle « Mode temps réel pour les capteurs compatibles ⚠️ » (voir la fin de « Activation et configuration dans Home Assistant »). Elle est désactivée tant que vous ne l'activez pas. Elle s'applique dès la trame suivante, sans recharger l'intégration.
+
 Suivant la configuration que vous choisirez pour votre installation vous trouverez dans ce fichier dans la liste des sondes avec les annotations suivantes:
 
 - \* sonde compatible avec le mode temps réel: si celui-ci est activé par l'utilisateur, les mises à jours seront bien plus fréquentes (dès qu'elles sont lues sur la connection série)
 - \*\* sonde dont le mode temps réel est forcé même si l'utilisateur n'a pas activé le mode temps réèl dans le cas où la valeur de la sonde est importante et/ou éphémère
 
+### Entités communes aux deux modes
+
+Quelle que soit la configuration, l'intégration crée aussi :
+
+- un capteur « Indicateur de qualité de liaison » (diagnostic) : la moyenne glissante, en pourcent, des groupes d'information reçus qui étaient valides (100 % : tous);
+- un capteur binaire « Connectivité du lien série » (diagnostic).
+
 ### Mode historique
 
-Le mode historique est le plus commun (existant pré Linky) : il est activé par défault à moins que vous soyez producteur d'énergie.
+Le mode historique existait déjà avant Linky : c'est celui dans lequel la TIC d'un compteur communicant est activée par défaut (voir « Mode TIC du compteur »).
 
 #### Compteurs mono-phasé
 
@@ -74,9 +83,7 @@ Les 23 champs des compteurs mono-phasé configurés en mode historique sont supp
 
 #### Compteurs tri-phasés
 
-⚠️ Actuellement en beta ⚠️
-
-Des retours de log en `DEBUG` pendant l'émission de trames courtes sont nécessaires pour valider le bon fonctionnement de l'intégration sur ces compteurs, n'hésitez pas à ouvrir une [issue](https://github.com/hekmon/linkytic/issues) si vous avec un compteur triphasé pour aider à sa finalisation !
+Les champs des compteurs triphasés configurés en mode historique sont supportés (les trames courtes sont celles que le compteur émet pendant un dépassement de l'intensité de réglage et pendant la minute qui suit) :
 
 - `ADCO` Adresse du compteur (avec parsing EURIDIS en attributs étendus et périphérique agrégateur sous Home Assistant)
 - `OPTARIF` Option tarifaire choisie
@@ -95,6 +102,7 @@ Des retours de log en `DEBUG` pendant l'émission de trames courtes sont nécess
 - `PEJP` Préavis Début EJP (30 min)
 - `PTEC` Période Tarifaire en cours
 - `DEMAIN` Couleur du lendemain
+- `PPOT` Présence des potentiels
 - `IINST1` Intensité Instantanée (phase 1) \*pour les trames longues \*\*pour les trames courtes
 - `IINST2` Intensité Instantanée (phase 2) \*pour les trames longues \*\*pour les trames courtes
 - `IINST3` Intensité Instantanée (phase 3) \*pour les trames longues \*\*pour les trames courtes
@@ -111,13 +119,81 @@ Des retours de log en `DEBUG` pendant l'émission de trames courtes sont nécess
 
 ### Mode standard
 
-Une beta est actuellement en cours pour la future v3 supportant le mode standard, vous la trouverez dans les [releases](https://github.com/hekmon/linkytic/releases). N'hésitez pas à faire vos retours dans [#19](https://github.com/hekmon/linkytic/pull/19) afin d'accélére la sortie de beta du mode standard ! Si vous rencontrez un bug, vous pouvez aussi ouvrir une [issue](https://github.com/hekmon/linkytic/issues).
+Le mode standard transmet les données du mode historique à un débit plus élevé (9600 bauds) et dans un format différent, avec des données supplémentaires (Enedis-NMO-CF_060E, pages 4 et 5 du PDF). Les champs suivants sont supportés, avec les mêmes annotations que ci-dessus. Les champs sans étiquette propre sont repérés par leur nom dans Home Assistant.
+
+#### Tous les compteurs en mode standard
+
+- `ADSC` Adresse du compteur (avec parsing EURIDIS en attributs étendus et périphérique agrégateur sous Home Assistant)
+- `VTIC` Version de la TIC
+- `DATE` Date
+- `NGTF` Nom du calendrier tarifaire fournisseur
+- `LTARF` Libellé tarif fournisseur en cours
+- `EAST` Energie active soutirée totale
+- `EASF01`, `EASF02`, `EASF03`, `EASF04`, `EASF05`, `EASF06`, `EASF07`, `EASF08`, `EASF09` Energie active soutirée fournisseur, index 01 à 09
+- `EASD01`, `EASD02`, `EASD03`, `EASD04` Energie active soutirée distributeur, index 01 à 04
+- `IRMS1` Courant efficace, phase 1\*
+- `URMS1` Tension efficace, phase 1\*
+- `PREF` Puissance app. de référence
+- `PCOUP` Puissance app. de coupure
+- `SINSTS` Puissance app. instantanée soutirée\*
+- `SMAXSN` Puissance app. max. soutirée n\*
+- `SMAXSN-1` Puissance app. max. soutirée n-1\*
+- `CCASN` Point n de la courbe de charge active soutirée
+- `CCASN-1` Point n-1 de la courbe de charge active soutirée
+- `UMOY1` Tension moyenne, phase 1\*
+- `DPM1`, `DPM2`, `DPM3` Début pointe mobile 1 à 3
+- `FPM1`, `FPM2`, `FPM3` Fin pointe mobile 1 à 3
+- `MSG1` Message court
+- `MSG2` Message ultra court
+- `PRM` Point de livraison (PRM)
+- `RELAIS` Relais
+- `NTARF` Numéro de l’index tarifaire en cours
+- `NJOURF` Numéro du jour en cours calendrier fournisseur
+- `NJOURF+1` Numéro du prochain jour calendrier fournisseur
+- `PJOURF+1` Profil du prochain jour calendrier fournisseur
+- `PPOINTE` Profil du prochain jour de pointe
+- `STGE` Registre de statuts, que l'intégration décode aussi en champs sans étiquette propre :
+  - capteurs : « Statut organe de coupure », « Statut tarif contrat fourniture », « Statut tarif contrat distributeur », « Statut communication Euridis », « Statut CPL », « Couleur du jour », « Couleur du lendemain », « Préavis pointes mobiles », « Pointe mobile »;
+  - capteurs binaires : « Contact sec », « Cache borne distributeur », « Surtension », « Dépassement de la puissance de référence », « Producteur », « Sens énergie active », « Horloge », « Mode TIC », « Synchronisation CPL ».
+
+#### Compteurs triphasés en mode standard
+
+En plus des champs ci-dessus, quand la case `Triphasé` est cochée :
+
+- `IRMS2`, `IRMS3` Courant efficace, phases 2 et 3\*
+- `URMS2`, `URMS3` Tension efficace, phases 2 et 3\*
+- `SINSTS1`, `SINSTS2`, `SINSTS3` Puissance app. instantanée soutirée, phases 1 à 3\*
+- `SMAXSN1`, `SMAXSN2`, `SMAXSN3` Puissance app. max. soutirée n, phases 1 à 3\*
+- `SMAXSN1-1`, `SMAXSN2-1`, `SMAXSN3-1` Puissance app. max. soutirée n-1, phases 1 à 3\*
+- `UMOY2`, `UMOY3` Tension moyenne, phases 2 et 3\*
+
+#### Producteurs en mode standard
+
+En plus des champs ci-dessus, quand la case `Mode producteur (seulement pour le mode standard)` est cochée :
+
+- `EAIT` Energie active injectée totale
+- `ERQ1`, `ERQ2`, `ERQ3`, `ERQ4` Energie réactive Q1 à Q4 totale
+- `SINSTI` Puissance app. instantanée injectée\*
+- `SMAXIN` Puissance app. max. injectée n\*
+- `SMAXIN-1` Puissance app. max. injectée n-1\*
+- `CCAIN` Point n de la courbe de charge active injectée
+- `CCAIN-1` Point n-1 de la courbe de charge active injectée
 
 <a id="installation"></a>
 
 ## Installation ⚙️
 
-La configuration standard ou historique du compteur peut être vérifiée en naviguant dans l'interface du Linky jusqu'à la page `MODE TIC`.
+Le mode de la TIC du compteur, standard ou historique, peut être vérifié en consultant l'afficheur du compteur, mais cet affichage peut changer selon la programmation du compteur (Enedis-NOI-CPT_54E, pages 6 et 7 du PDF).
+
+### Mode TIC du compteur
+
+La TIC d'un compteur communicant a deux modes de fonctionnement, historique et standard. Elle est en mode historique par défaut et ne peut pas être désactivée. Le passage de l'un à l'autre se demande à Enedis, pour un compteur communicant BT ≤ 36 kVA, par le fournisseur titulaire du point de connexion, et Enedis programme le compteur à distance (note Enedis [Enedis-NMO-CF_060E](https://www.enedis.fr/media/2122/download), pages 1, 4 et 5 du PDF).
+
+Le champ `Mode TIC` de l'intégration doit correspondre au mode du compteur. Si le compteur change de mode après que vous l'avez ajouté, l'entrée configurée ne lit plus son compteur : elle garde le mode choisi à l'ajout. À chaque chargement de l'entrée (par exemple au démarrage de Home Assistant), la lecture échoue et Home Assistant réessaie indéfiniment. Pour en sortir, supprimez l'entrée puis ajoutez de nouveau le compteur avec le bon mode. Ce comportement n'est pas vérifié sur un vrai compteur.
+
+### Compteurs « Bleu » : sortie en veille
+
+Sur les compteurs « Bleu » électroniques monophasé (CBEMM) et triphasé (CBETM), la sortie de télé-information est programmable selon trois options : « veille », « métrologie » ou « télé-information » (spécification du mode historique Enedis-MOP-CPT_007E, `res/Enedis-MOP-CPT_007E.pdf`, pages 26 et 32 du PDF). En « veille », le compteur n'émet qu'une trame réduite qui ne contient que son numéro de série (`ADCO`) : les autres valeurs restent vides. L'intégration a besoin de l'option « télé-information ». La spécification ne dit pas qui programme la sortie ni comment. Ce point n'est pas vérifié sur un vrai compteur.
 
 ### Raccordement à la prise TIC du compteur Linky
 

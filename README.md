@@ -400,6 +400,14 @@ Pour lancer les tests unitaires, utiliser `pytest`:
 pytest tests
 ```
 
+À savoir sur les tests :
+
+- La CI utilise Python 3.14 (`.github/workflows/tests.yaml`).
+- `tests/test_serial_reader.py` lance `socat` : il doit être dans le `PATH`. La suite s'exécute sous Linux (la CI) et sous macOS.
+- La version minimale de Home Assistant (le champ `homeassistant` de `hacs.json`), la version épinglée dans `requirements_dev.txt` et celle de la phrase « Version minimale de Home Assistant » de ce fichier évoluent ensemble, et des tests le vérifient (`tests/test_supported_home_assistant.py` et `tests/test_readme.py`).
+- `pytest.ini` charge en premier le plugin de test de Home Assistant, par `addopts` (`-p pytest_homeassistant`). Ne surchargez pas `addopts` : selon l'ordre dans lequel pytest charge les plugins installés, la collecte des tests peut s'arrêter sur une erreur d'import de `httpx`.
+- Durée de la suite complète, mesurée à la rédaction de ce fichier : environ 130 secondes en local (macOS, Apple silicon), et entre 4 et 6 minutes en CI, sans l'installation des dépendances.
+
 Pour les tests fonctionnels (avec Home Assistant), le plus simple est de lancer Home Assitant Core dans un terminal et l'émulateur TIC dans un autre. Pour lancer Home Assistant (génère le dossier config dans `.config`):
 
 ```sh

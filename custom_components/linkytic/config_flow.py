@@ -73,13 +73,17 @@ class LinkyTICConfigFlow(ConfigFlow, domain=DOMAIN):
         errors = {}
 
         if user_input:
-            # Search for serial/by-id, which SHOULD be a persistent name to serial interface.
-            _port = await self.hass.async_add_executor_job(
-                usb.get_serial_by_id, user_input[SETUP_SERIAL]
-            )
-            user_input[SETUP_SERIAL] = _port
+            _port = user_input[SETUP_SERIAL]
 
+            # Both calls work on what the user typed, so either can fail on it: each
+            # failure is shown on the form again, for the user to correct.
             try:
+                # Search for serial/by-id, which SHOULD be a persistent name to serial interface.
+                _port = await self.hass.async_add_executor_job(
+                    usb.get_serial_by_id, user_input[SETUP_SERIAL]
+                )
+                user_input[SETUP_SERIAL] = _port
+
                 s_n = await LinkyMeter.probe_serial_number(
                     user_input[SETUP_SERIAL],
                     user_input[SETUP_TICMODE] == TICMODE_STANDARD,
@@ -94,6 +98,12 @@ class LinkyTICConfigFlow(ConfigFlow, domain=DOMAIN):
             except (*LINKY_IO_ERRORS, OSError) as cannot_connect:
                 _LOGGER.error("Could not connect to %s (%s)", _port, cannot_connect)
                 errors["base"] = "cannot_connect"
+
+            # Anything else, such as a malformed URL or a port type Home Assistant
+            # cannot open yet. A cancellation is not an Exception: it propagates.
+            except Exception:
+                _LOGGER.exception("Unexpected error while probing %s", _port)
+                errors["base"] = "unknown"
 
             else:
                 _LOGGER.info("Found a device with serial number: %s", s_n)
@@ -141,7 +151,11 @@ class OptionsFlowHandler(OptionsFlow):
                 {
                     vol.Required(
                         OPTIONS_REALTIME,
-                        default=self.config_entry.options.get(OPTIONS_REALTIME),
+                        # The frontend posts this default back unchanged if the box
+                        # is not clicked, and `bool` rejects the null a None default
+                        # becomes. No saved option means real time off, as
+                        # LinkyMeter reads it.
+                        default=self.config_entry.options.get(OPTIONS_REALTIME, False),
                     ): bool
                 }
             ),

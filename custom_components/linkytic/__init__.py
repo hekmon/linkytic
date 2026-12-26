@@ -43,7 +43,7 @@ async def async_setup_entry(
     # Timeout waiting for S/N to be read.
     except TimeoutError as e:
         raise ConfigEntryNotReady(
-            "Connected to serial port but coulnd't read serial number before timeout: check if TIC is connected and active."
+            "Connected to serial port but couldn't read serial number before timeout: check if TIC is connected and active."
         ) from e
 
     # Error when opening serial port.
@@ -60,7 +60,11 @@ async def async_setup_entry(
 
     _LOGGER.info(f"Device connected with serial number: {s_n}")
 
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, meter.disconnect)
+    # Removed at unload: otherwise every reload would leave one more listener on the
+    # bus, holding the previous meter and its last values.
+    entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, meter.disconnect)
+    )
 
     entry.runtime_data = meter
 
@@ -99,16 +103,30 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         if entry.minor_version < 2:
             # Migrate to serial by-id.
-            serial_by_id = await hass.async_add_executor_job(
-                cast(Callable[[Any], str], usb.get_serial_by_id), new[_OLD_SETUP_SERIAL]
-            )
-            if serial_by_id == new[_OLD_SETUP_SERIAL]:
+            try:
+                serial_by_id = await hass.async_add_executor_job(
+                    cast(Callable[[Any], str], usb.get_serial_by_id),
+                    new[_OLD_SETUP_SERIAL],
+                )
+            except Exception:
+                # The alias is only a steadier name for the same port, and listing the
+                # aliases can fail (the directory goes away while a dongle is
+                # unplugged). That says nothing about the meter: the stored path is
+                # kept, and reading the meter below decides whether migration goes on.
                 _LOGGER.warning(
-                    f"Couldn't find a persistent /dev/serial/by-id alias for {serial_by_id}. "
-                    "Problems might occur at startup if device names are not persistent."
+                    "Couldn't look up a persistent /dev/serial/by-id alias for %s, "
+                    "keeping that path",
+                    new[_OLD_SETUP_SERIAL],
+                    exc_info=True,
                 )
             else:
-                new[_OLD_SETUP_SERIAL] = serial_by_id
+                if serial_by_id == new[_OLD_SETUP_SERIAL]:
+                    _LOGGER.warning(
+                        f"Couldn't find a persistent /dev/serial/by-id alias for {serial_by_id}. "
+                        "Problems might occur at startup if device names are not persistent."
+                    )
+                else:
+                    new[_OLD_SETUP_SERIAL] = serial_by_id
 
         # Migrate the unique ID to use the serial number, this is not backward compatible
         try:
@@ -118,20 +136,24 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
 
         except (*LINKY_IO_ERRORS, OSError) as e:
-            _LOGGER.error(
-                "Error migrating config entry to version 2, could not read device serial number: (%s)",
-                e,
-            )
-            _LOGGER.warning("Restart Home Assistant to retry migration")
-            return False
+            # Nothing has been changed yet. The meter may just be unplugged or not
+            # sending: ConfigEntryNotReady keeps the entry in setup retry, and Home
+            # Assistant runs this migration again by itself until the meter answers,
+            # with no restart. Returning False would stop it until the next restart.
+            raise ConfigEntryNotReady(
+                "Couldn't read the meter's serial number on "
+                f"{new[_OLD_SETUP_SERIAL]} to migrate the entry: {e}"
+            ) from e
 
-        serial_number = slugify(s_n)
-
+        # The serial number is used exactly as the meter sends it, as the config flow
+        # stores it and as setup compares it. A slugified copy would differ from it
+        # for a serial number with capitals or punctuation, and setup would then
+        # reject the meter as another one.
         # Explicitly pass serial number as config entry is not updated yet
-        await _migrate_entities_unique_id(hass, entry, serial_number)
+        await _migrate_entities_unique_id(hass, entry, s_n)
 
         hass.config_entries.async_update_entry(
-            entry, data=new, version=2, minor_version=0, unique_id=serial_number
+            entry, data=new, version=2, minor_version=0, unique_id=s_n
         )
 
     if entry.version == 2:
@@ -164,9 +186,15 @@ async def _migrate_entities_unique_id(
     # ConfigEntry.config_id is a last resort unique id when no acceptable source is awailable
     # the meter serial number is a valid (and better) device unique id
 
+    # Pilot meters (types 67 and 68) send SINST1, SMAXN and SMAXN-1 instead of
+    # SINSTS, SMAXSN and SMAXSN-1.
+    _PILOT_TAG_OF = {"sinsts": "sinst1", "smaxsn": "smaxn", "smaxsn-1": "smaxn-1"}
+
     # Since we are migrating unique id, might as well migrate some suffixes for consistency
     _ENTITY_MIGRATION_SUFFIX = {
-        # non-standard tic tags that were implemented as different sensors
+        # non-standard tic tags that were implemented as different sensors: v3 shows
+        # the tags pilot meters send through the entities of the standard ones
+        "sinst1": "sinsts",
         "smaxn": "smaxsn",
         "smaxn-1": "smaxsn-1",
         # status register sensors, due to field renaming
@@ -193,23 +221,65 @@ async def _migrate_entities_unique_id(
     entity_reg = er.async_get(hass)
     entities = er.async_entries_for_config_entry(entity_reg, entry.entry_id)
 
+    # Old ids all have the format `linkytic_ENTRYID_suffix`. Any other id is left as
+    # it is: it is already in the new format, even when the serial number it starts
+    # with begins with "linkytic" too.
+    old_prefix = f"{DOMAIN}_{entry.entry_id}_"
+    old_suffixes = {
+        (entity.domain, entity.unique_id.removeprefix(old_prefix))
+        for entity in entities
+        if entity.unique_id.startswith(old_prefix)
+    }
+    held_unique_ids = {(entity.domain, entity.unique_id) for entity in entities}
+
     migrate_entities: dict[str, str] = {}
 
     for entity in entities:
         old_unique_id = entity.unique_id
 
-        # Old ids all start with `linkytic_`
-        if not old_unique_id.startswith(DOMAIN):
+        if not old_unique_id.startswith(old_prefix):
             continue
 
-        # format `linkytic_ENTRYID_suffix
-        old_suffix = old_unique_id.split(entry.entry_id + "_", maxsplit=1)[1]
+        old_suffix = old_unique_id.removeprefix(old_prefix)
+
+        # v3.0.0-beta3 named its status register sensors after each field's position
+        # (`stge_(1,)` ... `stge_18`). No v3 entity has such an id, so these entries
+        # are left as they are rather than renamed to ids nothing would use.
+        if old_suffix.startswith("stge_"):
+            continue
+
+        # An install has entities for both tags of such a pair only on a pilot meter:
+        # v3.0.0-beta4 created both, and beta5 and beta6 created the pilot tag's next
+        # to the one an earlier release had created. The meter only ever sent the
+        # pilot tag, so that entity holds its history and takes the v3 id, and the
+        # entity of the tag the meter never sent is left as it is.
+        # Only an old id counts here. v3.0.0rc0 renamed SINST1's entity to
+        # `<serial>_sinst1`, an id no v3 entity uses. Where it did so and stopped
+        # before renaming SINSTS's entity, SINST1's entry keeps the id rc0 gave it,
+        # and SINSTS's entity takes the v3 id.
+        if (entity.domain, _PILOT_TAG_OF.get(old_suffix)) in old_suffixes:
+            continue
 
         if (new_suffix := _ENTITY_MIGRATION_SUFFIX.get(old_suffix)) is None:
             # entity is not in the migration table, just remove the domain prefix and update the entry_id
             new_suffix = old_suffix
 
-        migrate_entities[entity.entity_id] = slugify(f"{serial_number}_{new_suffix}")
+        new_unique_id = slugify(f"{serial_number}_{new_suffix}")
+
+        # An earlier attempt that raised partway may already have given this id to
+        # the other entity of the same measurement. v3.0.0rc0 renamed both entities of
+        # SMAXSN, or of SMAXSN-1, to one id, and raised at the second with the entries
+        # before it already renamed. The entry holding the id keeps it, with its
+        # history, and this one is left as it is: the registry refuses an id in use.
+        # Only this config entry's entries count. An id held by another config entry
+        # belongs to a second entry for the same meter, or for a meter whose serial
+        # number gives the same ids. Renaming raises and leaves this entry in migration
+        # error. Once the user has removed one of the two entries, the migration runs
+        # again at the next start of Home Assistant, not before.
+        if (entity.domain, new_unique_id) in held_unique_ids:
+            continue
+
+        migrate_entities[entity.entity_id] = new_unique_id
 
         _LOGGER.debug(
             "Updating entity %s from unique id `%s` to `%s`",

@@ -42,17 +42,28 @@ MODE_STANDARD_FIELD_SEPARATOR = b"\x09"
 MODE_HISTORIC_BAUD_RATE = 1200
 MODE_HISTORIC_FIELD_SEPARATOR = b"\x20"
 
+# Both CR and LF end a dataset. The spec has LF start and CR end each dataset, but
+# the standard capture in res/ separates some datasets with LF alone, and every
+# dataset still carries its own checksum, so accepting LF costs no safety.
 DATASET_SEPARATOR = b"\r\n"
 
+# A historic frame holding one of these is a short frame, sent while an
+# overcurrent lasts.
 SHORT_FRAME_DETECTION_TAGS = ["ADIR1", "ADIR2", "ADIR3"]
-SHORT_FRAME_FORCED_UPDATE_TAGS = [
-    "ADIR1",
-    "ADIR2",
-    "ADIR3",
-    "IINST1",
-    "IINST2",
-    "IINST3",
-]
+# After an overcurrent, short frames without ADIR follow for a minute: they hold
+# only the serial number and these currents.
+SHORT_FRAME_CURRENT_TAGS = ["IINST1", "IINST2", "IINST3"]
+
+# Link supervision
+
+# Seconds without a stored frame after which the link is down. A historic frame
+# takes up to about 3 s to send, so this is about ten frames.
+LINK_WATCHDOG_TIMEOUT = 30
+# Seconds to wait before the first attempt to open the port again, then before
+# each next one, twice the wait before it up to the longest: quick after a USB
+# replug, gentle during a long network outage.
+RECONNECT_FIRST_WAIT = 5
+RECONNECT_LONGEST_WAIT = 60
 
 
 # Device identification

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
+import re
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Generic, TypeVar, cast
@@ -41,6 +41,8 @@ from .serial_reader import LinkyMeter
 from .status_register import StatusRegister
 
 _LOGGER = logging.getLogger(__name__)
+
+_DIGITS = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -117,6 +119,7 @@ class ReactiveEnergySensorConfig(LinkyTicSensorConfig):
     native_unit_of_measurement: str | None = (
         UnitOfReactiveEnergy.VOLT_AMPERE_REACTIVE_HOUR
     )
+    state_class: SensorStateClass | None = SensorStateClass.TOTAL_INCREASING
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,6 +138,7 @@ class LinkyTicLinkQualitySensorConfig(LinkyTicSensorConfig):
     translation_key: str | None = "link_quality"
     entity_category: EntityCategory | None = EntityCategory.DIAGNOSTIC
     native_unit_of_measurement: str | None = "%"
+    state_class: SensorStateClass | None = SensorStateClass.MEASUREMENT
 
 
 REGISTRY: dict[type[LinkyTicSensorConfig], type[LinkyTICSensor]] = {}
@@ -229,10 +233,12 @@ SENSORS_HISTORIC_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="HHPHC",
         translation_key="peak_hour_schedule",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="MOTDETAT",
         translation_key="meter_state",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
 
@@ -241,11 +247,13 @@ SENSORS_HISTORIC_SINGLEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         key="IINST",
         translation_key="inst_current",
         state_class=SensorStateClass.MEASUREMENT,
+        register_callback=True,
     ),
     ElectricalCurrentSensorConfig(
         key="ADPS",
         translation_key="overcurrent_warning",
         state_class=SensorStateClass.MEASUREMENT,
+        register_callback=True,
     ),
     ElectricalCurrentSensorConfig(
         key="IMAX",
@@ -260,6 +268,7 @@ SENSORS_HISTORIC_TREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
             key=f"IINST{phase}",
             translation_key=f"inst_current_ph{phase}",
             state_class=SensorStateClass.MEASUREMENT,
+            register_callback=True,
         )
         for phase in (1, 2, 3)
     ),
@@ -269,6 +278,7 @@ SENSORS_HISTORIC_TREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
             key=f"ADIR{phase}",
             translation_key=f"overcurrent_warning_ph{phase}",
             state_class=SensorStateClass.MEASUREMENT,
+            register_callback=True,
         )
         for phase in (1, 2, 3)
     ),
@@ -296,14 +306,17 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="VTIC",
         translation_key="tic_version",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     DateSensorConfig(
         key="DATE",
         translation_key="datetime",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),  # Useful in any way?
     LinkyTicSensorConfig(
         key="NGTF",
         translation_key="tarif_name",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="LTARF",
@@ -383,7 +396,6 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     VoltageSensorConfig(
         key="UMOY1",
         translation_key="mean_voltage_ph1",
-        state_class=SensorStateClass.MEASUREMENT,
         register_callback=True,
     ),
     #  DPM1, DPM2, DPM3
@@ -405,18 +417,22 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="MSG1",
         translation_key="short_msg",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="MSG2",
         translation_key="ultra_short_msg",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="PRM",
         translation_key="delivery_point",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="RELAIS",
         translation_key="relays",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="NTARF",
@@ -425,23 +441,28 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     LinkyTicSensorConfig(
         key="NJOURF",
         translation_key="calendar_index_today",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="NJOURF+1",
         translation_key="calendar_index_tomorrow",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="PJOURF+1",
         translation_key="calendar_profile_tomorrow",
-        conversion=(lambda x: str(x).replace("NONUTILE", "").strip()),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        conversion=(lambda x: str(x).replace("NONUTILE", "")),
     ),
     LinkyTicSensorConfig(
         key="PPOINTE",
         translation_key="next_peak_dat_profile",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     LinkyTicSensorConfig(
         key="STGE",
         translation_key="status_register",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),  # Duplicate? All fields are exposed as sensors or binary sensors
     StatusRegisterSensorConfig(
         translation_key="status_trip_device",
@@ -450,18 +471,22 @@ SENSORS_STANDARD_COMMON: tuple[LinkyTicSensorConfig, ...] = (
     StatusRegisterSensorConfig(
         translation_key="status_tarif_provider",
         status_field=StatusRegister.PROVIDER_INDEX,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_tarif_distributor",
         status_field=StatusRegister.DISTRIBUTOR_INDEX,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_euridis",
         status_field=StatusRegister.EURIDIS,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_cpl",
         status_field=StatusRegister.CPL_STATUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     StatusRegisterSensorConfig(
         translation_key="status_tempo_color_today",
@@ -516,7 +541,6 @@ SENSORS_STANDARD_THREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         ApparentPowerSensorConfig(
             key=f"SMAXSN{phase}",
             translation_key=f"apparent_power_max_n_ph{phase}",
-            state_class=SensorStateClass.MEASUREMENT,
             register_callback=True,
         )
         for phase in (1, 2, 3)
@@ -526,7 +550,6 @@ SENSORS_STANDARD_THREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         ApparentPowerSensorConfig(
             key=f"SMAXSN{phase}-1",
             translation_key=f"apparent_power_max_n-1_ph{phase}",
-            state_class=SensorStateClass.MEASUREMENT,
             register_callback=True,
         )
         for phase in (1, 2, 3)
@@ -536,7 +559,6 @@ SENSORS_STANDARD_THREEPHASE: tuple[LinkyTicSensorConfig, ...] = (
         VoltageSensorConfig(
             key=f"UMOY{phase}",
             translation_key=f"mean_voltage_ph{phase}",
-            state_class=SensorStateClass.MEASUREMENT,
             register_callback=True,
         )
         for phase in (2, 3)
@@ -717,33 +739,28 @@ class ADSSensor(LinkyTICSensor[str]):
             "matricule de l'appareil": did[DID_REGNUMBER] or "Inconnu",
         }
         # Save value
-        self._last_value = value
+        self._last_value = " ".join(value.split())
 
 
 @match(LinkyTicSensorConfig)
 class LinkyTICStringSensor(LinkyTICSensor[str]):
     """Common class for text sensor."""
 
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
     @callback
     def update(self) -> None:
         """Update the value of the sensor from the thread object memory cache."""
         # Get last seen value from controller
         value, _ = self._update()
-        if not value:
+        if not self._attr_available:
             return
 
+        text = value or ""
         conversion = self.entity_description.conversion
-
         if conversion is not None:
-            try:
-                self._last_value = conversion(value)
-            except TypeError as e:
-                _LOGGER.debug("Couldn't convert value %s: %s", value, e)
-                self._last_value = value
-        else:
-            self._last_value = " ".join(value.split())
+            text = conversion(text)
+        # Runs of whitespace are one space, so the text is the same whatever the
+        # meter's padding is. This also trims it.
+        self._last_value = " ".join(text.split())
 
 
 # FIXME: Do we really need a date sensor ?
@@ -755,16 +772,20 @@ class DateSensor(LinkyTICStringSensor):
     def update(self) -> None:
         """Update the value of the sensor from the thread object memory cache."""
         _, timestamp = self._update()
+        if not self._attr_available:
+            return
         if not timestamp:
+            # The date is in the horodate: without it there is nothing to show.
+            self._last_value = None
             return
         raw = timestamp
 
-        with contextlib.suppress(IndexError):
-            self._last_value = (
-                f"{raw[5:7]}/{raw[3:5]}/{raw[1:3]} "
-                f"{raw[7:9]}:{raw[9:11]} "
-                f"({'Eté' if raw[0] == 'E' else 'Hiver'})"
-            )
+        # The horodate is the season, then YYMMDD and hhmmss. The season is
+        # a lower case letter when the meter's clock is degraded.
+        season = {"E": " (Eté)", "H": " (Hiver)"}.get(raw[0].upper(), "")
+        self._last_value = (
+            f"{raw[5:7]}/{raw[3:5]}/{raw[1:3]} {raw[7:9]}:{raw[9:11]}{season}"
+        )
 
 
 @match(
@@ -778,30 +799,67 @@ class DateSensor(LinkyTICStringSensor):
 class RegularIntSensor(LinkyTICSensor[int]):
     """Common class for int sensors."""
 
+    _removed = False
+
     @callback
     def update(self) -> None:
         """Update the value of the sensor from the thread object memory cache."""
         value, _ = self._update()
-        if not value:
+        if not self._attr_available:
             return
-        try:
-            value_int = int(value)
-        except ValueError:
-            return
-
+        # Only ASCII digits are a number: int() also takes signs, spaces,
+        # underscores and the digits of other scripts.
+        raw = value or ""
         conversion = self.entity_description.conversion
-
-        if conversion is not None:
+        number: int | None = None
+        if _DIGITS.fullmatch(raw):
             try:
-                self._last_value = conversion(value_int)
-            except TypeError as e:
-                _LOGGER.debug("Couldn't convert value %s: %s", value_int, e)
-                self._last_value = value_int
-        else:
-            self._last_value = value_int
+                # int() counts leading zeros against its limit of 4300 digits,
+                # but they are not digits of the number.
+                number = int(raw.lstrip("0") or "0")
+                if conversion is not None:
+                    number = conversion(number)
+            except ValueError:
+                # int() refuses more than 4300 digits, which is too long anyway.
+                number = None
+            # Home Assistant keeps no state longer than 255 characters: it would
+            # show unknown and log an error of its own. 10**255 is the smallest
+            # number of 256 digits. No meter sends such a number (the longest
+            # field has 9 digits).
+            if number is not None and number >= 10**255:
+                number = None
+        if number is None:
+            self._last_value = None
+            self._report_unrepresentable(raw)
+            return
+        self._report_representable()
+        self._last_value = number
+
+    async def async_added_to_hass(self) -> None:
+        """Ask the meter to tell us when it reads one of our tags."""
+        await super().async_added_to_hass()
+        # When the user changes the entity_id, Home Assistant removes this entity
+        # and adds the same object again: from then on it answers the meter again.
+        self._removed = False
+        description = self.entity_description
+        if description.register_callback:
+            for tag in (self._tag, *(description.fallback_tags or ())):
+                self._meter.register_update_callback(tag, self.update_notification)
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop answering the meter: it cannot be told to forget our callbacks."""
+        self._removed = True
+        await super().async_will_remove_from_hass()
 
     def update_notification(self, realtime_option: bool) -> None:
         """Receive a notification from the serial reader when our tag has been read on the wire."""
+        # The meter keeps the callbacks it was given and has no way to drop them. An
+        # entity removed while the entry stays loaded (one the user disables: Home
+        # Assistant reloads the entry only when it is enabled again) must not ask for a
+        # write: Home Assistant writes nothing for it and logs a warning that names this
+        # integration as buggy.
+        if self._removed:
+            return
         # Realtime off
         if not realtime_option:
             _LOGGER.debug(
@@ -820,7 +878,25 @@ class RegularIntSensor(LinkyTICSensor[int]):
         )
         if self._attr_should_poll:
             self._attr_should_poll = False  # now that user has activated realtime, we will push data, no need for HA to poll us
-        self.schedule_update_ha_state(force_refresh=True)
+        self.hass.create_task(
+            self._async_update_unless_removed(),
+            f"Entity {self.entity_id} update on a notification of the meter",
+        )
+
+    async def _async_update_unless_removed(self) -> None:
+        """Update the entity and write its state, unless it is removed meanwhile.
+
+        When the user disabled the entity after the notification, Home Assistant
+        writes nothing for it and logs a warning that names this integration as
+        buggy. The update runs as Home Assistant runs it, and the removal is checked
+        before it starts and again before the state is written, since the entity can
+        be removed while the update runs.
+        """
+        if self._removed:
+            return
+        await self.async_device_update()
+        if not self._removed:
+            self.async_write_ha_state()
 
 
 @match(StatusRegisterSensorConfig)
@@ -853,11 +929,17 @@ class LinkyTICStatusRegisterSensor(LinkyTICStringSensor):
         # Get last seen value from controller
         value, _ = self._update()
 
-        if not value:
+        if not self._attr_available:
             return
 
-        with contextlib.suppress(IndexError):
-            self._last_value = cast(str, self._field.value.get_status(value))
+        raw = value or ""
+        try:
+            self._last_value = cast(str, self._field.value.get_status(raw))
+        except ValueError:
+            self._last_value = None
+            self._report_unrepresentable(raw)
+        else:
+            self._report_representable()
 
 
 @match(LinkyTicLinkQualitySensorConfig)

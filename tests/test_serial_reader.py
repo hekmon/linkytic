@@ -337,9 +337,12 @@ async def test_meter_from_config(hass: HomeAssistant, mode, frame):
 
     hass = MagicMock(hass)
 
+    # The meter's first frame can be lost while the reader opens its port. The
+    # serial number then comes from the second, 0.1 s later, and the timeout
+    # starts after the open: 0.1 s could expire just before it, under load.
     with (
         create_socat_pair() as (input_tty, output_tty, _, kill_input),
-        patch("custom_components.linkytic.serial_reader.CONNECTION_TIMEOUT", 0.1),
+        patch("custom_components.linkytic.serial_reader.CONNECTION_TIMEOUT", 1),
     ):
         config_entry = MockConfigEntry(
             data={
@@ -453,7 +456,7 @@ def test_serial_number_mistmatch(mode, frame, caplog):
 
     with caplog.at_level(logging.WARNING):
         meter.frame_received(frame)
-    assert "different meter S/N" in caplog.text
+    assert "frames from the other meter are ignored" in caplog.text
 
 
 def test_tag_update():

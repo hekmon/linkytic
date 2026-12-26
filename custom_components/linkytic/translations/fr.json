@@ -4,7 +4,7 @@
       "user": {
         "description": "Si vous avez besoin d'aide pour remplir ces champs de configuration, allez voir le fichier [lisezmoi]({url_help}).",
         "data": {
-          "serial_device": "Chemin/Adresse vers le périphérique série",
+          "device": "Chemin/Adresse vers le périphérique série",
           "tic_mode": "Mode TIC",
           "producer_mode": "Mode producteur (seulement pour le mode standard)",
           "three_phase": "Triphasé"
@@ -12,19 +12,20 @@
       }
     },
     "error": {
-      "cannot_connect": "Erreur de connection (vérifiez les logs)",
-      "cannot_read": "La connection série a été ouverte avec succès mais une erreur est survenue pendant la lecture (vérifiez les logs)",
+      "cannot_connect": "Erreur de connexion (vérifiez les logs)",
+      "cannot_read": "La connexion série a été ouverte avec succès mais une erreur est survenue pendant la lecture (vérifiez les logs)",
       "unknown": "Erreur inattendue"
     },
     "abort": {
-      "already_configured": "Le périphérique est déjà configuré"
+      "already_configured": "Le périphérique est déjà configuré",
+      "already_in_progress": "La configuration est déjà en cours. Veuillez terminer la configuration actuelle avant de recommencer."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Linky TIC - Options",
-        "description": "Le mode temps réel poussera Home Assistant à mettre à jour certaines valeurs aussi tôt qu'elle seront lu sur le port série plutôt que de les stocker en mémoire puis d'attendre qu'Home Assistant viennent les récupérer: cela consommera plus de CPU et occupera plus d'espace disque !",
+        "description": "Le mode temps réel poussera Home Assistant à mettre à jour certaines valeurs aussitôt qu'elles seront lues sur le port série plutôt que de les stocker en mémoire puis d'attendre que Home Assistant vienne les récupérer : cela consommera plus de CPU et occupera plus d'espace disque !",
         "data": {
           "real_time": "Mode temps réel pour les capteurs compatibles \u26a0\ufe0f"
         }
@@ -293,7 +294,8 @@
           "index_6": "Index 6",
           "index_7": "Index 7",
           "index_8": "Index 8",
-          "index_9": "Index 9"
+          "index_9": "Index 9",
+          "index_10": "Index 10"
         }
       },
       "status_tarif_distributor": {
@@ -310,17 +312,15 @@
         "state": {
           "deactivated": "Désactivée",
           "activated_not_securized": "Activée sans sécurité",
-          "activated_securized": "Activée avec sécurité",
-          "unknown": "Valeur non valide"
+          "activated_securized": "Activée avec sécurité"
         }
       },
       "status_cpl": {
         "name": "Statut CPL",
         "state": {
-          "new_unlock": "Nouveau, dévérouillé",
-          "new_lock": "Nouveau, vérouillé",
-          "registered": "Enregistré",
-          "unknown": "Valeur non valide"
+          "new_unlock": "Nouveau, déverrouillé",
+          "new_lock": "Nouveau, verrouillé",
+          "registered": "Enregistré"
         }
       },
       "status_tempo_color_today": {
@@ -329,7 +329,7 @@
           "no_data": "Pas d'annonce",
           "blue": "Bleu",
           "white": "Blanc",
-          "rouge": "Rouge"
+          "red": "Rouge"
         }
       },
       "status_tempo_color_tomorrow": {
@@ -338,7 +338,7 @@
           "no_data": "Pas d'annonce",
           "blue": "Bleu",
           "white": "Blanc",
-          "rouge": "Rouge"
+          "red": "Rouge"
         }
       },
       "status_mobile_peak_notice": {
@@ -433,9 +433,6 @@
       },
       "power_injected_load_curve_n-1": {
         "name": "Point n-1 de la courbe de charge active injectée"
-      },
-      "serial_link": {
-        "name": "Connectivité du lien série"
       }
     },
     "binary_sensor": {
@@ -497,6 +494,9 @@
           "on": "Désynchronisé",
           "off": "Synchronisé"
         }
+      },
+      "serial_link": {
+        "name": "Connectivité du lien série"
       }
     }
   }

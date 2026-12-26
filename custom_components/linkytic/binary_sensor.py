@@ -30,7 +30,6 @@ class StatusRegisterBinarySensorDescription(BinarySensorEntityDescription):
     """Binary sensor entity description for status register fields."""
 
     key: str = "STGE"
-    entity_category: EntityCategory | None = EntityCategory.DIAGNOSTIC
     field: StatusRegister
     inverted: bool = False
 
@@ -43,6 +42,7 @@ STATUS_REGISTER_SENSORS: tuple[StatusRegisterBinarySensorDescription, ...] = (
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_terminal_cover",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.TERMINAL_COVER,
         device_class=BinarySensorDeviceClass.OPENING,
     ),
@@ -58,6 +58,7 @@ STATUS_REGISTER_SENSORS: tuple[StatusRegisterBinarySensorDescription, ...] = (
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_producer",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.PRODUCER,
     ),
     StatusRegisterBinarySensorDescription(
@@ -66,15 +67,18 @@ STATUS_REGISTER_SENSORS: tuple[StatusRegisterBinarySensorDescription, ...] = (
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_rtc_sync",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.RTC_DEGRADED,
         device_class=BinarySensorDeviceClass.LOCK,
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_mode_tic",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.TIC_STD,
     ),
     StatusRegisterBinarySensorDescription(
         translation_key="status_cpl_sync",
+        entity_category=EntityCategory.DIAGNOSTIC,
         field=StatusRegister.CPL_SYNC,
         device_class=BinarySensorDeviceClass.LOCK,
         inverted=True,
@@ -139,7 +143,7 @@ class SerialConnectivity(LinkyTICEntity, BinarySensorEntity):
 class StatusRegisterBinarySensor(LinkyTICEntity, BinarySensorEntity):
     """Binary sensor for binary status register fields."""
 
-    _binary_state: bool
+    _binary_state: bool | None
     _tag = "STGE"
 
     def __init__(
@@ -157,7 +161,7 @@ class StatusRegisterBinarySensor(LinkyTICEntity, BinarySensorEntity):
         super().__init__(meter)
 
         self.entity_description = description
-        self._binary_state = False  # Default state.
+        self._binary_state = None  # Unknown until a register is read.
         self._inverted = description.inverted
         self._field = description.field
         self._attr_unique_id = slugify(
@@ -165,14 +169,23 @@ class StatusRegisterBinarySensor(LinkyTICEntity, BinarySensorEntity):
         )
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Value of the sensor."""
+        if self._binary_state is None:
+            return None
         return self._binary_state ^ self._inverted
 
     @callback
     def update(self) -> None:
         """Update the state of the sensor."""
         value, _ = self._update(self._tag)
-        if not value:
+        if not self._attr_available:
             return
-        self._binary_state = cast(bool, self._field.value.get_status(value))
+        raw = value or ""
+        try:
+            self._binary_state = cast(bool, self._field.value.get_status(raw))
+        except ValueError:
+            self._binary_state = None
+            self._report_unrepresentable(raw)
+        else:
+            self._report_representable()
